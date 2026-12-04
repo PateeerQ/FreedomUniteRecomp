@@ -21,6 +21,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -159,6 +161,20 @@ int net_udp_sendto(net_sock s, uint32_t ip, uint16_t port, const void *buf, int 
 }
 
 int net_udp_broadcast(net_sock s, uint16_t port, const void *buf, int len) {
+#ifndef _WIN32
+    /* 255.255.255.255 leaves by the default route only: a phone that is itself the hotspot
+     * sends it to mobile data, so each interface's own broadcast address gets it too. */
+    struct ifaddrs *list;
+    if (getifaddrs(&list) == 0) {
+        for (struct ifaddrs *i = list; i; i = i->ifa_next) {
+            if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !(i->ifa_flags & IFF_UP) ||
+                !(i->ifa_flags & IFF_BROADCAST) || (i->ifa_flags & IFF_LOOPBACK) || !i->ifa_broadaddr) continue;
+            net_udp_sendto(s, ntohl(((struct sockaddr_in *)i->ifa_broadaddr)->sin_addr.s_addr), port, buf, len);
+        }
+        freeifaddrs(list);
+    }
+#endif
+    /* shortcut: Windows sends only the limited broadcast; add GetAdaptersAddresses if a PC hotspot host misses rooms. */
     return net_udp_sendto(s, 0xFFFFFFFFu, port, buf, len);
 }
 

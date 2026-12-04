@@ -1,0 +1,161 @@
+diff --git a/src/hle/ge.c b/src/hle/ge.c
+index 50db909..560d7ba 100644
+--- a/src/hle/ge.c
++++ b/src/hle/ge.c
+@@ -1143,7 +1143,37 @@ static void dump_prim(uint32_t type, uint32_t count, const cvertex *v, uint32_t
+ const psp_vertex *psp_render_between_v;
+ int psp_render_between_n, psp_render_between_prim;
+ 
+-typedef struct { float world[12], view[12], proj[16], bone[8 * 12], morph[8]; } xsnap;
++/* anchor: where the draw really is, in world space -- its first vertex after
++ * skinning and the world matrix. A skinned model (a hunter, an NPC) is often
++ * placed by its bones under a world matrix it shares with every other copy, so
++ * the world translation alone cannot tell two of them apart.
++ * vel: how far the anchor moved from the counterpart it was paired with (0
++ * when it had none). The next frame looks for it at anchor + vel: a moving
++ * thing is then found where it is going, not where it was, and told apart
++ * from another copy of its mesh nearby. NPC blob shadows (one mesh for all of
++ * them) shift with the player's movement each frame even under NPCs standing
++ * still; matched by where they were, one was as near to a neighbour's as to
++ * its own, was left unsmoothed under smoothed ground, and flickered half a
++ * frame out of step. */
++typedef struct { float world[12], view[12], proj[16], bone[8 * 12], morph[8], anchor[3], vel[3]; } xsnap;
++
++/* How far (world units) a draw's anchor may be from where its counterpart in
++ * the last frame was heading and still be taken for the same thing. Running,
++ * a hunter's vertices move some 20-30 units a frame; a nearest counterpart
++ * further off is another thing drawn from the same vertices (dust puffs,
++ * effects and props that share a mesh, their slots handed around by the
++ * game): drawn halfway, it flashed somewhere between the two. Such a draw is
++ * shown where it is in the in-between frame. PSPRECOMP_SMOOTH_MAXDIST
++ * overrides it (0: no limit). */
++static float smooth_maxdist(void) {
++    static float m = -1.0f;
++    if (m < 0.0f) {
++        const char *e = getenv("PSPRECOMP_SMOOTH_MAXDIST");
++        m = e && *e ? (float)atof(e) : 48.0f;
++        if (m < 0.0f) m = 0.0f;
++    }
++    return m;
++}
+ typedef struct { uint64_t key; uint32_t snap; } bkey;
+ #define BTAB 16384                             /* draws a frame can be known by (a power of two) */
+ static int      g_bon;
+@@ -1180,7 +1210,7 @@ static bkey *bfind(bkey *t, uint64_t key) {
+ 
+ /* This draw's key in this frame, and its record there (made now, with the
+  * matrices it is drawn with); the last frame's matrices for it, or NULL. */
+-static const xsnap *between_key(uint32_t type, uint32_t count) {
++static const xsnap *between_key(uint32_t type, uint32_t count, const float anchor[3]) {
+     if (!g_btab[0]) {
+         for (int i = 0; i < 2; i++) {
+             g_btab[i] = (bkey *)calloc(BTAB, sizeof(bkey));
+@@ -1206,8 +1236,10 @@ static const xsnap *between_key(uint32_t type, uint32_t count) {
+     memcpy(x->proj, g_xf.proj, sizeof x->proj);
+     memcpy(x->bone, g_xf.bone, sizeof x->bone);
+     memcpy(x->morph, g_xf.morph, sizeof x->morph);
++    memcpy(x->anchor, anchor, sizeof x->anchor);
++    x->vel[0] = x->vel[1] = x->vel[2] = 0.0f;
+     /* The last frame's counterpart: of its draws from the same vertices, the
+-     * one placed nearest (world translation). By occurrence alone, a mesh
++     * one nearest to where it was heading (anchor + vel, see xsnap). By occurrence alone, a mesh
+      * drawn many times (terrain tiles) paired each tile with the next one as
+      * soon as the game left one out: drawn halfway to its neighbour, the
+      * ground cracked while running. A clear nearest is needed when there
+@@ -1220,19 +1252,26 @@ static const xsnap *between_key(uint32_t type, uint32_t count) {
+         const bkey *o = bfind((bkey *)prev, mix64(base + occ * 0x9E3779B97F4A7C15ull));
+         if (!o || !o->key) break;
+         const xsnap *c = &g_bsnap[g_bcur ^ 1][o->snap];
+-        const float dx = c->world[9] - x->world[9], dy = c->world[10] - x->world[10], dz = c->world[11] - x->world[11];
++        const float dx = c->anchor[0] + c->vel[0] - x->anchor[0], dy = c->anchor[1] + c->vel[1] - x->anchor[1],
++                    dz = c->anchor[2] + c->vel[2] - x->anchor[2];
+         const float d = dx * dx + dy * dy + dz * dz;
+         if (!n || d < d1) { d2 = d1; second = best; d1 = d; best = c; }
+         else if (n == 1 || d < d2) { d2 = d; second = c; }
+         n++;
+     }
++    if (!n) return NULL;
++    {
++        const float maxdist = smooth_maxdist();
++        if (maxdist > 0.0f && d1 > maxdist * maxdist) return NULL;   /* another thing (see smooth_maxdist) */
++    }
+     if (n > 1 && !(d1 * 4.0f < d2)) {
+         /* Two as near: fine when they are drawn in one place (passes of one
+          * thing), else unsure (the frame's own vertices are shown). */
+-        const float sx = best->world[9] - second->world[9], sy = best->world[10] - second->world[10],
+-                    sz = best->world[11] - second->world[11];
++        const float sx = best->anchor[0] - second->anchor[0], sy = best->anchor[1] - second->anchor[1],
++                    sz = best->anchor[2] - second->anchor[2];
+         if (sx * sx + sy * sy + sz * sz > 1e-6f * (1.0f + d1)) return NULL;
+     }
++    for (int i = 0; i < 3; i++) x->vel[i] = x->anchor[i] - best->anchor[i];
+     return best;
+ }
+ 
+@@ -1251,9 +1290,33 @@ static void vertex_clip(uint32_t addr, uint32_t vtype, const vlayout *L, float c
+  * and indices still mapped (g_vhost, g_ihost). */
+ static cvertex    g_bv[65536];
+ static psp_vertex g_bflat[65536], *g_btri;
++/* How far (in normalized device units, the screen being 2 wide) a vertex on
++ * screen may move between two of the game's frames and still be drawn
++ * halfway. Further is a pairing that slipped through or a camera cut: halfway
++ * would be a spike across the screen, so the in-between frame shows the draw
++ * where it is now. PSPRECOMP_SMOOTH_MAXMOVE overrides it (0: no limit). */
++static float smooth_maxmove(void) {
++    static float m = -1.0f;
++    if (m < 0.0f) {
++        const char *e = getenv("PSPRECOMP_SMOOTH_MAXMOVE");
++        m = e && *e ? (float)atof(e) : 0.6f;
++        if (m < 0.0f) m = 0.0f;
++    }
++    return m;
++}
++
+ static void make_between(uint32_t type, uint32_t count, uint32_t vtype, const vlayout *L, int stride, const cvertex *v) {
+     g_btotal += count;
+-    const xsnap *o = between_key(type, count);
++    float anchor[3];
++    {   /* the first vertex, skinned, in world space (xsnap.anchor) */
++        const uint32_t a0 = g_ge.vaddr + vertex_index(vtype, 0) * (uint32_t)stride;
++        const uint8_t *hp = vptr(a0, (uint32_t)L->stride);
++        float pos[3], nrm[3], uv[2];
++        local_vertex(hp, a0, vtype, L, 0, pos, nrm, uv);
++        if (L->w_n) skin(hp, a0, vtype, L, pos, nrm);
++        mul43(g_xf.world, pos, 1.0f, anchor);
++    }
++    const xsnap *o = between_key(type, count, anchor);
+     if (!o) return;
+     if (!g_btri && !(g_btri = (psp_vertex *)malloc(sizeof *g_btri * 65536 * 6))) return;
+ 
+@@ -1267,13 +1330,22 @@ static void make_between(uint32_t type, uint32_t count, uint32_t vtype, const vl
+     static float    pc[65536][4];
+     static uint32_t pk[65536], pstamp[65536], pgen;   /* indexed draws repeat vertices: each once */
+     if (++pgen == 0) { memset(pstamp, 0, sizeof pstamp); pgen = 1; }
+-    int behind = 0;
++    int behind = 0, jump = 0;
++    const float maxmove = smooth_maxmove(), max2 = maxmove * maxmove;
+     for (uint32_t n = 0; n < count; n++) {
+         const uint32_t k = vertex_index(vtype, n), slot = k & 0xFFFF;
+         if (pstamp[slot] != pgen || pk[slot] != k) {
+             vertex_clip(g_ge.vaddr + k * (uint32_t)stride, vtype, L, pc[slot]);
+             pstamp[slot] = pgen; pk[slot] = k;
+         }
++        /* Compared on screen where both are in front of the eye and this one
++         * is near the screen (a point at the eye moves without bound). */
++        if (maxmove > 0.0f && pc[slot][3] > 1e-3f && v[n].c[3] > 1e-3f &&
++            fabsf(v[n].c[0]) <= 1.5f * v[n].c[3] && fabsf(v[n].c[1]) <= 1.5f * v[n].c[3]) {
++            const float dx = pc[slot][0] / pc[slot][3] - v[n].c[0] / v[n].c[3];
++            const float dy = pc[slot][1] / pc[slot][3] - v[n].c[1] / v[n].c[3];
++            if (dx * dx + dy * dy > max2) { jump = 1; break; }
++        }
+         g_bv[n] = v[n];
+         for (int i = 0; i < 4; i++) g_bv[n].c[i] = 0.5f * (pc[slot][i] + v[n].c[i]);
+     }
+@@ -1282,6 +1354,7 @@ static void make_between(uint32_t type, uint32_t count, uint32_t vtype, const vl
+     memcpy(g_xf.proj, keep.proj, sizeof keep.proj);
+     memcpy(g_xf.bone, keep.bone, sizeof keep.bone);
+     memcpy(g_xf.morph, keep.morph, sizeof keep.morph);
++    if (jump) return;   /* psp_render_between_v stays NULL: drawn as this frame has it */
+ 
+     for (uint32_t n = 0; n < count; n++) {
+         if (in_front(&g_bv[n])) clip_to_screen(g_bv[n].c, &g_bv[n].v);
