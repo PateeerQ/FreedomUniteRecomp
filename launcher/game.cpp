@@ -216,6 +216,7 @@ bool game_start(const Config &c, std::string &err) {
     if (c.volume != 100) env["MHFU_VOLUME"] = std::to_string(c.volume);
     if (c.mouse_sens != 100) env["MHFU_MOUSE_SENS"] = std::to_string(c.mouse_sens);
     if (c.widescreen) env["MHFU_WIDESCREEN"] = "1";
+    if (c.upscale) env["MHFU_UPSCALE"] = c.upscale == 1 ? "nearest" : c.upscale == 2 ? "bicubic" : "sharp";
     if (c.hud_corners) env["MHFU_HUD_CORNERS"] = "1";
     if (!c.texpack) env["MHFU_TEXPACK"] = "0";                      // host/texpack.c
     else if (!c.texpack_dir.empty()) env["MHFU_TEXPACK"] = c.texpack_dir;
@@ -391,6 +392,7 @@ bool game_start(const Config &c, std::string &err) {
     if (c.volume != 100) env["MHFU_VOLUME"] = std::to_string(c.volume);
     if (c.mouse_sens != 100) env["MHFU_MOUSE_SENS"] = std::to_string(c.mouse_sens);
     if (c.widescreen) env["MHFU_WIDESCREEN"] = "1";
+    if (c.upscale) env["MHFU_UPSCALE"] = c.upscale == 1 ? "nearest" : c.upscale == 2 ? "bicubic" : "sharp";
     if (c.hud_corners) env["MHFU_HUD_CORNERS"] = "1";
     if (!c.texpack) env["MHFU_TEXPACK"] = "0";
     else if (!c.texpack_dir.empty()) env["MHFU_TEXPACK"] = c.texpack_dir;

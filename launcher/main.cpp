@@ -605,6 +605,7 @@ static void page_play(float w, float h) {
             g_cfg.mouse_sens = now.mouse_sens;
             g_cfg.widescreen = now.widescreen;
             g_cfg.hud_corners = now.hud_corners;
+            g_cfg.upscale = now.upscale;
             g_cfg.mods = now.mods;
         }
     }
@@ -1165,13 +1166,25 @@ static void page_mods(float w, float) {
     if (ImGui::Checkbox("Widescreen: fill the window", &g_cfg.widescreen)) changed();
     ImGui::PushFont(g_small);
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 34);
-    dim("The camera takes the window's shape and the picture is stretched over it (with an Output wider than 16:9).");
+    dim("The camera takes the window's shape and the picture is stretched over it (an Output wider than 16:9, or a 4:3 monitor).");
     ImGui::PopFont();
     if (g_cfg.widescreen) {
         if (ImGui::Checkbox("HUD in the corners (beta)", &g_cfg.hud_corners)) changed();
         ImGui::PushFont(g_small);
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 34);
         dim("While hunting, the health bars, map and item bar sit at the window's corners (ultrawide); menus stay in the middle.");
+        ImGui::PopFont();
+    }
+    {
+        static const char *k_up[] = {"Bilinear (smooth)", "Nearest (pixels)", "Bicubic (sharper)", "Sharpen"};
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Upscale filter");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(320);
+        if (ImGui::Combo("##upscale", &g_cfg.upscale, k_up, IM_ARRAYSIZE(k_up))) changed();
+        ImGui::PushFont(g_small);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 34);
+        dim("How the picture is scaled to the window. Sharpen and Bicubic help most at a low Upscaler.");
         ImGui::PopFont();
     }
     ImGui::AlignTextToFramePadding();

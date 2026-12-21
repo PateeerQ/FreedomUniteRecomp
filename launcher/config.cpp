@@ -164,6 +164,7 @@ bool config_load(Config &c) {
         else if (k == "volume") c.volume = std::clamp(atoi(v.c_str()), 0, 100);
         else if (k == "mouse_sens") c.mouse_sens = std::clamp(atoi(v.c_str()), 25, 300);
         else if (k == "widescreen") b(c.widescreen);
+        else if (k == "upscale") c.upscale = atoi(v.c_str()) & 3;
         else if (k == "hud_corners") b(c.hud_corners);
         else if (k == "texpack") b(c.texpack);
         else if (k == "texpack_dir") c.texpack_dir = v;
@@ -233,6 +234,7 @@ bool config_save(const Config &c) {
     o << "volume=" << c.volume << "\n";
     o << "mouse_sens=" << c.mouse_sens << "\n";
     o << "widescreen=" << (c.widescreen ? 1 : 0) << "\n";
+    o << "upscale=" << c.upscale << "\n";
     o << "hud_corners=" << (c.hud_corners ? 1 : 0) << "\n";
     o << "texpack=" << (c.texpack ? 1 : 0) << "\n";
     o << "texpack_dir=" << escape(c.texpack_dir) << "\n";

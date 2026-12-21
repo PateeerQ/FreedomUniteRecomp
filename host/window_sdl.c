@@ -262,6 +262,75 @@ static void round_rect(canvas *c, float x, float y, float w, float h, float r, u
         }
 }
 
+/* ---- the touch controls' look: forged plates (2026-12-21, Muhammad: "fancy,
+ * Monster Hunter / medieval") ------------------------------------------------
+ * A button is a round plate: a soft shadow under it, a body lit from above
+ * (leather or iron, lighter at the top), a dark bronze band with a gold rim on
+ * it, a thin engraved gold line inside and four rivets; held, the body glows
+ * like embers. Pills and the d-pad's arms are the same as rounded plaques.
+ * Colours keep their alpha (the chosen opacity). */
+static uint32_t shade(uint32_t col, float k) {             /* k > 1 lighter, < 1 darker; alpha kept */
+    int out = 0;
+    for (int i = 0; i < 24; i += 8) {
+        int v = (int)((float)(col >> i & 0xFF) * k + (k > 1 ? (k - 1) * 40 : 0));
+        out |= (v > 255 ? 255 : v < 0 ? 0 : v) << i;
+    }
+    return (uint32_t)out | (col & 0xFF000000u);
+}
+static uint32_t with_alpha(uint32_t col, int a) { return (col & 0xFFFFFFu) | (uint32_t)(a < 0 ? 0 : a > 255 ? 255 : a) << 24; }
+/* A disc lit from above: top colour at the top edge, bottom at the bottom. */
+static void disc_lit(canvas *c, float cx, float cy, float r, uint32_t top, uint32_t bottom) {
+    for (int y = (int)(cy - r - 1); y <= (int)(cy + r + 1); y++) {
+        float f = (y + 0.5f - (cy - r)) / (2 * r);
+        f = f < 0 ? 0 : f > 1 ? 1 : f;
+        uint32_t col = 0;
+        for (int i = 0; i < 32; i += 8)
+            col |= (uint32_t)((float)(top >> i & 0xFF) * (1 - f) + (float)(bottom >> i & 0xFF) * f) << i;
+        for (int x = (int)(cx - r - 1); x <= (int)(cx + r + 1); x++) {
+            const float d = sqrtf((x + 0.5f - cx) * (x + 0.5f - cx) + (y + 0.5f - cy) * (y + 0.5f - cy)) - r;
+            const int k = cov(d);
+            if (k) blend(c, x, y, col, k);
+        }
+    }
+}
+static uint32_t g_plate_on;                                /* the "held" body colour (draw_vpad sets it) */
+static void plate(canvas *c, float cx, float cy, float r, uint32_t fill, float t, uint32_t rim) {
+    const int a = (int)(rim >> 24);                         /* the opacity the rim was given */
+    const int held = fill == g_plate_on;
+    disc(c, cx, cy + r * 0.07f, r * 1.02f, rgba(0, 0, 0, a * 2 / 5));                      /* shadow */
+    if (held) disc_lit(c, cx, cy, r, shade(with_alpha(fill, a), 1.25f), with_alpha(rgba(150, 50, 12, 0), a));
+    else disc_lit(c, cx, cy, r, shade(fill, 1.9f), shade(fill, 0.55f));
+    disc(c, cx, cy - r * 0.38f, r * 0.55f, rgba(255, 240, 210, a / (held ? 6 : 12)));      /* sheen */
+    ring(c, cx, cy, r - t * 0.9f, t * 1.8f, rgba(52, 34, 18, a * 4 / 5));                   /* bronze band */
+    ring(c, cx, cy, r, t * 0.9f, rim);                                                       /* gold rim */
+    ring(c, cx, cy, r - t * 1.9f, t * 0.45f, with_alpha(shade(rim, 1.2f), a / 2));         /* inner line */
+    if (r > t * 10)                                                                          /* engraved notches */
+        for (int i = 0; i < 8; i++) {
+            const float ang = (22.5f + 45.0f * i) * 3.14159265f / 180, r0 = r - t * 1.5f, r1 = r - t * 0.5f;
+            segment(c, cx + cosf(ang) * r0, cy + sinf(ang) * r0, cx + cosf(ang) * r1, cy + sinf(ang) * r1,
+                    t * 0.5f, with_alpha(shade(rim, 1.3f), a * 3 / 4));
+        }
+    if (r > t * 7) {                                                                         /* rivets */
+        const float rr = r - t * 0.9f, k = rr * 0.7071f, rv = t * 0.75f;
+        const float px[4] = { -k, k, -k, k }, py[4] = { -k, -k, k, k };
+        for (int i = 0; i < 4; i++) {
+            disc(c, cx + px[i], cy + py[i], rv, shade(rim, 0.6f));
+            disc(c, cx + px[i] - rv * 0.3f, cy + py[i] - rv * 0.3f, rv * 0.45f, with_alpha(rgba(255, 245, 210, 0), a));
+        }
+    }
+}
+/* A rounded plaque: the same metal for pills and the d-pad's arms. */
+static void plaque(canvas *c, float x, float y, float w, float h, float r, uint32_t fill, float t, uint32_t rim) {
+    const int a = (int)(rim >> 24), held = fill == g_plate_on;
+    round_rect(c, x, y + h * 0.08f, w, h, r, rgba(0, 0, 0, a * 2 / 5), 0, 0);              /* shadow */
+    round_rect(c, x, y, w, h, r, held ? shade(with_alpha(fill, a), 1.1f) : shade(fill, 0.8f), t * 1.8f, rgba(52, 34, 18, a * 4 / 5));
+    round_rect(c, x + t * 1.8f, y + t * 1.8f, w - t * 3.6f, (h - t * 3.6f) * 0.5f, r * 0.6f,
+               rgba(255, 240, 210, a / (held ? 5 : 10)), 0, 0);                              /* sheen on the top half */
+    round_rect(c, x, y, w, h, r, 0, t * 0.9f, rim);                                           /* gold rim */
+    round_rect(c, x + t * 1.9f, y + t * 1.9f, w - t * 3.8f, h - t * 3.8f, r - t * 1.9f > 1 ? r - t * 1.9f : 1,
+               0, t * 0.45f, with_alpha(shade(rim, 1.2f), a / 2));                          /* inner line */
+}
+
 static void text_centered(canvas *c, float cx, float cy, int px, uint32_t col, const char *t) {
     text(c, (int)(cx - text_width(t, px) / 2.0f), (int)(cy + px * 0.36f), px, col, t, 0);
 }
@@ -300,6 +369,27 @@ static uint32_t g_combo[COMBOS] = { 0x1000u | 0x2000u, 0, 0 };   /* Triangle + C
 static SDL_AtomicInt g_combo_dirty;                    /* set from Java: save on the SDL thread */
 /* A short buzz when a button is touched: 0 off, 1 light, 2 medium, 3 strong. */
 static int g_vibe;
+/* The picture's scaling filter (psp_render_gl_set_upscale): 0 bilinear,
+ * 1 nearest, 2 bicubic, 3 sharpen; -1 not set (MHFU_UPSCALE decides). */
+static int g_upscale = -1;
+static const char *const k_upscale_names[4] = { "Bilinear", "Nearest", "Bicubic", "Sharpen" };
+/* Something to gather in reach (a quest): the Gathering Node Indicators mod
+ * asks game_task's own node search every frame and fades its marker in
+ * (alpha 0xFF near, 0x0F away) at this byte of its relocated data, the same
+ * address in every release. Lights the Pick up button. Carving has no flag yet:
+ * the button stays shown either way.
+ * shortcut: only with that mod on; read game_task's search directly to drop it. */
+#define MHFU_ADDR_GATHER_ALPHA 0x09E410E5u
+static int gather_near(void) {
+    if (!mhfu_in_quest()) return 0;
+    static int idx = -2;
+    if (idx == -2) {
+        idx = -1;
+        for (int i = 0; i < mhfu_mod_count(); i++)
+            if (!strcmp(mhfu_mod_id(i), "gathering")) idx = i;
+    }
+    return idx >= 0 && mhfu_mod_on(idx) && psp_read8(MHFU_ADDR_GATHER_ALPHA) >= 0x80;
+}
 /* The button styles, chosen in the drawer: the PSP's face buttons and d-pad
  * everywhere, or the mobile one: in a quest with the weapon out, the attack
  * pad, Dodge (Cross), Sheathe (Square) and the weapon buttons (R is on the pad
@@ -412,6 +502,7 @@ static void settings_load(void) {
         if (sscanf(line, "texpack=%d", &v) == 1) g_texpack = v != 0;
         if (sscanf(line, "ge_thread=%d", &v) == 1) g_gethread = v != 0;
         if (sscanf(line, "vibration=%d", &v) == 1 && v >= 0 && v <= 3) g_vibe = v;
+        if (sscanf(line, "upscale=%d", &v) == 1 && v >= 0 && v <= 3) g_upscale = v;
         {
             int slot;
             unsigned bits;
@@ -463,6 +554,7 @@ static void settings_save(void) {
     if (g_texstyle[0]) fprintf(f, "texpack_style=%s\n", g_texstyle);
     fprintf(f, "pad_combined=%d\npad_combined_psp=%d\nswipe_tilt=%d\nge_thread=%d\nvibration=%d\n", g_pad_combined, g_pad_combined_psp, g_swipe_tilt, g_gethread, g_vibe);
     fprintf(f, "hud_corners=%d\n", g_hudc);
+    if (g_upscale >= 0) fprintf(f, "upscale=%d\n", g_upscale);
     for (int i = 0; i < COMBOS; i++) fprintf(f, "combo%d=%x\n", i + 1, (unsigned)g_combo[i]);
     for (int i = 0; i < mhfu_mod_count(); i++) fprintf(f, "mod_%s=%d\n", mhfu_mod_id(i), mhfu_mod_on(i));
     for (int g = 0; g < G_COUNT; g++)
@@ -636,6 +728,16 @@ static int ui_ctx(void) {
     /* 24 is also a line's help text in the pouch-full menu, with the hunter free
      * (hold 0xA4; issue #31): fishing holds the hunter (0x80). */
     if (quest && held && psp_read8(MHFU_ADDR_UI_PROMPT) == PROMPT_FISH) return UI_FISH;
+    /* Fishing at the farm's pier (issue #36, US phone log): the prompt byte stays
+     * 0 there, but the hunter is held, the window bytes read 2/0 (0/0 everywhere
+     * else in that lobby log) and the pier stays the object in reach.
+     * shortcut: the pier's object kind is not known yet (logged as "kind");
+     * gathering at the farm may read 2/0 too, gate on the kind once seen. */
+    if (lobby && held && psp_read8(MHFU_ADDR_QUEST_WIN_A) == 2 && psp_read8(MHFU_ADDR_QUEST_WIN_B) == 0 &&
+        !psp_read8(MHFU_ADDR_OBJ_PROMPT)) {
+        const uint32_t op = psp_read32(MHFU_ADDR_OBJ_TARGET);
+        if (op >= 0x08800000u && op <= 0x0A000000u - 0x18u) return UI_FISH;
+    }
     /* In a quest a window or a screen (the Supply Box, Abandon Quest, "Quest
      * Retired", the save question) drops 0x20 as well as 0x04 (0xA4 -> 0x82 /
      * 0x80; FUC dumps 20:05, 20:58), but so do attacks, dodges and area changes
@@ -707,13 +809,15 @@ static int ui_ctx_settled(void) {
         pending = -1;
         /* Which flags chose it, to find a wrong one from a phone's log. */
         static const char *const name[] = { "play", "menu", "talk", "object", "window", "fish" };
-        printf("touch ui: %s (qwin %u/%u end %u win %u free %02X yesno %u message %u prompt %u menu %u talk %08X obj %08X objprompt %u)\n",
+        const uint32_t op = psp_read32(MHFU_ADDR_OBJ_TARGET);
+        const unsigned okind = op >= 0x08800000u && op <= 0x0A000000u - 0x18u ? psp_read8(op + 2) | psp_read8(op + 3) << 8 : 0;
+        printf("touch ui: %s (qwin %u/%u end %u win %u free %02X yesno %u message %u prompt %u menu %u talk %08X obj %08X kind %u objprompt %u)\n",
                settled >= 0 && settled < 6 ? name[settled] : "?", psp_read8(MHFU_ADDR_QUEST_WIN_A),
                psp_read8(MHFU_ADDR_QUEST_WIN_B), psp_read8(MHFU_ADDR_QUEST_END),
                MHFU_ADDR_LOBBY_WINDOW && mhfu_in_lobby() ? psp_read8(MHFU_ADDR_LOBBY_WINDOW) : 0u,
                psp_read8(MHFU_ADDR_HUNTER_FREE),
                psp_read8(MHFU_ADDR_YESNO), psp_read8(MHFU_ADDR_MESSAGE), psp_read8(MHFU_ADDR_UI_PROMPT),
-               psp_read8(MHFU_ADDR_MENU_OPEN), psp_read32(MHFU_ADDR_TALK_TARGET), psp_read32(MHFU_ADDR_OBJ_TARGET),
+               psp_read8(MHFU_ADDR_MENU_OPEN), psp_read32(MHFU_ADDR_TALK_TARGET), op, okind,
                psp_read8(MHFU_ADDR_OBJ_PROMPT));
         fflush(stdout);
         return settled;
@@ -1341,7 +1445,7 @@ static void draw_pill(canvas *c, float s, const layout *L, int g, uint32_t bit, 
     pill_size(L, g, &hw, &hh);
     (void)bit;
     const int pe = g == G_L ? T_L : g == G_R ? T_R : g == G_SELECT ? T_SELECT : T_START;
-    round_rect(c, (L->x[g] - hw) * s, (L->y[g] - hh) * s, 2 * hw * s, 2 * hh * s, hh * s, elem_held(pe) ? on : fillc, t, line);
+    plaque(c, (L->x[g] - hw) * s, (L->y[g] - hh) * s, 2 * hw * s, 2 * hh * s, hh * s, elem_held(pe) ? on : fillc, t, line);
     text_centered(c, L->x[g] * s, L->y[g] * s, (int)(hh * (g == G_L || g == G_R ? 1.0f : 0.95f) * s), white, label);
 }
 
@@ -1602,10 +1706,8 @@ static void icon(canvas *c, float cx, float cy, float k, int which, float t, uin
 /* A round button: dark glass, a soft inner rim and a gold ring; pressed, it
  * takes its picture's colour. */
 static void round_button(canvas *c, float cx, float cy, float r, int pressed, int which, float t, uint32_t line, uint32_t fillc) {
-    disc(c, cx, cy, r, pressed ? icon_col(which, 130) : fillc);
-    disc(c, cx, cy - r * 0.08f, r * 0.82f, va(255, 245, 225, pressed ? 30 : 14));
-    ring(c, cx, cy, r * 0.86f, t * 0.5f, va(255, 240, 210, 45));
-    ring(c, cx, cy, r, t * 1.2f, line);
+    (void)which;
+    plate(c, cx, cy, r, pressed ? g_plate_on : fillc, t, line);
 }
 
 /* A chevron pointing (dx, dy) at (cx, cy), half size k. */
@@ -1617,8 +1719,10 @@ static void chevron(canvas *c, float cx, float cy, float dx, float dy, float k, 
 
 static void draw_vpad(canvas *c, float s) {
     const layout L = layout_for((float)c->w / s, (float)c->h / s);
-    const uint32_t line = va(236, 194, 104, 150), fillc = va(20, 15, 10, 70), on = va(236, 194, 104, 150);
-    const uint32_t white = va(250, 245, 235, 190);
+    /* gold rims on dark leather; held: embers */
+    const uint32_t line = va(222, 176, 88, 200), fillc = va(52, 34, 20, 150), on = va(255, 150, 52, 190);
+    const uint32_t white = va(252, 238, 205, 215);
+    g_plate_on = on;
     const float t = 2.2f * s;
 #define S(v) ((v) * s)
     /* L, R, Select, Start */
@@ -1636,7 +1740,7 @@ static void draw_vpad(canvas *c, float s) {
             if (!group_shown(hb[i].g)) continue;
             const float rr = hunt_r(&L, hb[i].g), cx = L.x[hb[i].g], cy = L.y[hb[i].g];
             static const int he[5] = { T_DRAW, T_USE, T_KICK, T_BAG, T_PICK };
-            const int lit = hb[i].g == G_BAG ? g_l_held : elem_held(he[i]);
+            const int lit = hb[i].g == G_BAG ? g_l_held : elem_held(he[i]) || (hb[i].g == G_PICK && gather_near());
             round_button(c, S(cx), S(cy), S(rr), lit, hb[i].pic, t, line, fillc);
             icon(c, S(cx), S(cy), S(rr * 0.58f), hb[i].pic, t * 1.2f, icon_col(hb[i].pic, 235));
         }
@@ -1647,7 +1751,7 @@ static void draw_vpad(canvas *c, float s) {
         { 0, -1, PSP_CTRL_UP }, { 0, 1, PSP_CTRL_DOWN }, { -1, 0, PSP_CTRL_LEFT }, { 1, 0, PSP_CTRL_RIGHT } };
     for (int i = 0; i < 4 && group_shown(G_DPAD); i++) {
         const float cx = L.x[G_DPAD] + arms[i].ox * len, cy = L.y[G_DPAD] + arms[i].oy * len;
-        round_rect(c, S(cx - a), S(cy - a), S(2 * a), S(2 * a), S(a * 0.3f), elem_held(T_DPAD) && (g_touch_buttons & arms[i].bit) ? on : fillc, t, line);
+        plaque(c, S(cx - a), S(cy - a), S(2 * a), S(2 * a), S(a * 0.3f), elem_held(T_DPAD) && (g_touch_buttons & arms[i].bit) ? on : fillc, t, line);
         const float tx = arms[i].ox, ty = arms[i].oy, px = -ty, py = tx;
         segment(c, S(cx + tx * a * 0.4f), S(cy + ty * a * 0.4f), S(cx - tx * a * 0.2f + px * a * 0.4f), S(cy - ty * a * 0.2f + py * a * 0.4f), t, white);
         segment(c, S(cx + tx * a * 0.4f), S(cy + ty * a * 0.4f), S(cx - tx * a * 0.2f - px * a * 0.4f), S(cy - ty * a * 0.2f - py * a * 0.4f), t, white);
@@ -1662,7 +1766,7 @@ static void draw_vpad(canvas *c, float s) {
          * thin lines on the diagonals, a chevron on each (filled in while its
          * direction is held), then the stick's well inside */
         const float mid = sr * (1.0f + PAD_INNER) / 2, band = sr * (1.0f - PAD_INNER) * 0.86f;
-        disc(c, S(scx), S(scy), S(sr), fillc);
+        plate(c, S(scx), S(scy), S(sr), fillc, t, line);
         const struct { float deg; uint32_t bit; float dx, dy; } arcs[4] = {
             { -90, PSP_CTRL_UP, 0, -1 }, { 0, PSP_CTRL_RIGHT, 1, 0 }, { 90, PSP_CTRL_DOWN, 0, 1 }, { 180, PSP_CTRL_LEFT, -1, 0 } };
         for (int i = 0; i < 4; i++) {
@@ -1682,8 +1786,7 @@ static void draw_vpad(canvas *c, float s) {
             chevron(c, S(scx + arcs[i].dx * mid), S(scy + arcs[i].dy * mid), arcs[i].dx, arcs[i].dy, S(band * 0.30f),
                     lit ? t * 2.0f : t, white);
         }
-        ring(c, S(scx), S(scy), S(sr), t, line);
-        disc(c, S(scx), S(scy), S(sr * PAD_INNER), va(12, 9, 6, 120));
+        disc_lit(c, S(scx), S(scy), S(sr * PAD_INNER), va(6, 4, 2, 150), va(40, 28, 16, 110));   /* the well, sunk */
         if (g_stick_run) {                              /* running: the well's outline glows */
             ring(c, S(scx), S(scy), S(sr * PAD_INNER + t * 1.5f), t * 3.0f, va(255, 214, 120, 110));
             ring(c, S(scx), S(scy), S(sr * PAD_INNER), t * 1.8f, va(255, 224, 140, 255));
@@ -1691,19 +1794,17 @@ static void draw_vpad(canvas *c, float s) {
         const float travel = sr * PAD_INNER * 0.55f, knob = sr * PAD_INNER * 0.48f;
         float kx = scx, ky = scy;
         if (g_touch_ax >= 0) { kx += (g_touch_ax - 128) / 127.0f * travel; ky += (g_touch_ay - 128) / 127.0f * travel; }
-        disc(c, S(kx), S(ky), S(knob), g_touch_ax >= 0 ? on : va(236, 194, 104, 90));
-        disc(c, S(kx), S(ky - knob * 0.12f), S(knob * 0.72f), va(255, 245, 225, 22));
-        ring(c, S(kx), S(ky), S(knob), t, line);
+        plate(c, S(kx), S(ky), S(knob), g_touch_ax >= 0 ? on : fillc, t, line);
     } else {
-        disc(c, S(scx), S(scy), S(sr), fillc);
+        plate(c, S(scx), S(scy), S(sr), fillc, t, line);
+        disc_lit(c, S(scx), S(scy), S(sr * 0.8f), va(6, 4, 2, 120), va(40, 28, 16, 80));
         if (g_stick_run) {
             ring(c, S(scx), S(scy), S(sr + t * 1.5f), t * 3.0f, va(255, 214, 120, 110));
             ring(c, S(scx), S(scy), S(sr), t * 1.8f, va(255, 224, 140, 255));
         } else ring(c, S(scx), S(scy), S(sr), t, line);
         float kx = scx, ky = scy;
         if (g_touch_ax >= 0) { kx += (g_touch_ax - 128) / 127.0f * sr; ky += (g_touch_ay - 128) / 127.0f * sr; }
-        disc(c, S(kx), S(ky), S(sr * 0.45f), g_touch_ax >= 0 ? on : va(236, 194, 104, 90));
-        ring(c, S(kx), S(ky), S(sr * 0.45f), t, line);
+        plate(c, S(kx), S(ky), S(sr * 0.45f), g_touch_ax >= 0 ? on : fillc, t, line);
     }
     /* the camera swipe, while a finger does it */
     if (g_touch_rheld) {
@@ -1720,8 +1821,7 @@ static void draw_vpad(canvas *c, float s) {
         const float cx = L.x[G_FACE] + face[i].ox * fo, cy = L.y[G_FACE] + face[i].oy * fo;
         static const int fe[4] = { T_CROSS, T_CIRCLE, T_SQUARE, T_TRIANGLE };
         const int pressed = elem_held(fe[i]);
-        disc(c, S(cx), S(cy), S(r), pressed ? on : fillc);
-        ring(c, S(cx), S(cy), S(r), t, line);
+        plate(c, S(cx), S(cy), S(r), pressed ? on : fillc, t, line);
         face_shape(c, S(cx), S(cy), S(k), face[i].shape, t * 1.4f, face[i].tint);
     }
     /* the combo buttons: each shows the marks of the buttons it holds, side by
@@ -1736,8 +1836,7 @@ static void draw_vpad(canvas *c, float s) {
             float cx, cy;
             combo_pos(&L, i, nc, &cx, &cy);
             const uint32_t bits = cs[i] >= 0 ? g_combo[cs[i]] : sample;
-            disc(c, S(cx), S(cy), S(cr), elem_held(T_COMBO0 + i) ? on : fillc);
-            ring(c, S(cx), S(cy), S(cr), t, line);
+            plate(c, S(cx), S(cy), S(cr), elem_held(T_COMBO0 + i) ? on : fillc, t, line);
             ring(c, S(cx), S(cy), S(cr * 0.84f), t * 0.5f, va(236, 194, 104, 70));
             static const uint32_t order[12] = { PSP_CTRL_TRIANGLE, PSP_CTRL_CIRCLE, PSP_CTRL_CROSS, PSP_CTRL_SQUARE,
                                                 PSP_CTRL_LTRIGGER, PSP_CTRL_RTRIGGER, PSP_CTRL_UP, PSP_CTRL_DOWN,
@@ -1775,8 +1874,7 @@ static void draw_vpad(canvas *c, float s) {
             float lx, ly;
             l_side_pos(&L, k, &lx, &ly);
             const int f = k ? 1 : 2;                    /* face[]: 1 Circle, 2 Square */
-            disc(c, S(lx), S(ly), S(lr), elem_held(k ? T_LRIGHT : T_LLEFT) ? on : fillc);
-            ring(c, S(lx), S(ly), S(lr), t, line);
+            plate(c, S(lx), S(ly), S(lr), elem_held(k ? T_LRIGHT : T_LLEFT) ? on : fillc, t, line);
             face_shape(c, S(lx), S(ly), S(lr * 0.36f), face[f].shape, t * 1.3f, face[f].tint);
             chevron(c, S(lx + (k ? 1.0f : -1.0f) * lr * 1.45f), S(ly), k ? 1.0f : -1.0f, 0, S(lr * 0.28f), t * 1.2f, white);
         }
@@ -1790,14 +1888,12 @@ static void draw_vpad(canvas *c, float s) {
     if (asks_yes_no() || edit_yn) {
         yes_pos(&L, &bx, &by);
         const int yon = elem_held(T_YES), non = elem_held(T_NO);
-        disc(c, S(bx), S(by), S(br), yon ? va(90, 190, 90, 170) : va(20, 15, 10, 110));
-        ring(c, S(bx), S(by), S(br), t * 1.6f, va(120, 220, 110, 230));
+        plate(c, S(bx), S(by), S(br), yon ? va(90, 190, 90, 170) : va(20, 15, 10, 110), t * 1.6f, va(120, 220, 110, 230));
         ring(c, S(bx), S(by), S(br * 0.82f), t * 0.8f, va(236, 194, 104, 120));
         segment(c, S(bx - br * 0.36f), S(by + br * 0.02f), S(bx - br * 0.08f), S(by + br * 0.30f), t * 2.4f, white);
         segment(c, S(bx - br * 0.08f), S(by + br * 0.30f), S(bx + br * 0.40f), S(by - br * 0.30f), t * 2.4f, white);
         no_pos(&L, &bx, &by);
-        disc(c, S(bx), S(by), S(br), non ? va(200, 80, 70, 170) : va(20, 15, 10, 110));
-        ring(c, S(bx), S(by), S(br), t * 1.6f, va(225, 90, 80, 230));
+        plate(c, S(bx), S(by), S(br), non ? va(200, 80, 70, 170) : va(20, 15, 10, 110), t * 1.6f, va(225, 90, 80, 230));
         ring(c, S(bx), S(by), S(br * 0.82f), t * 0.8f, va(236, 194, 104, 120));
         segment(c, S(bx - br * 0.32f), S(by - br * 0.32f), S(bx + br * 0.32f), S(by + br * 0.32f), t * 2.4f, white);
         segment(c, S(bx - br * 0.32f), S(by + br * 0.32f), S(bx + br * 0.32f), S(by - br * 0.32f), t * 2.4f, white);
@@ -1813,8 +1909,7 @@ static void draw_vpad(canvas *c, float s) {
             float ex, ey;
             const float er = wx_r(&L);
             wx_pos(&L, i, nw, &ex, &ey);
-            disc(c, S(ex), S(ey), S(er), elem_held(T_WX0 + i) ? on : dark);
-            ring(c, S(ex), S(ey), S(er), t * 1.3f, line);
+            plate(c, S(ex), S(ey), S(er), elem_held(T_WX0 + i) ? on : dark, t * 1.3f, line);
             switch (wx[i]) {
             case WX_SORT: icon(c, S(ex), S(ey), S(er * 0.55f), ICON_SORT, t, icon_col(ICON_SORT, 235)); break;
             case WX_DELETE: icon(c, S(ex), S(ey), S(er * 0.55f), ICON_DELETE, t, icon_col(ICON_DELETE, 235)); break;
@@ -1838,28 +1933,24 @@ static void draw_vpad(canvas *c, float s) {
             /* Square: a quest's details */
             const float dr = yn_r(&L);
             detail_pos(&L, &bx, &by);
-            disc(c, S(bx), S(by), S(dr), elem_held(T_DETAIL) ? on : dark);
-            ring(c, S(bx), S(by), S(dr), t * 1.3f, line);
+            plate(c, S(bx), S(by), S(dr), elem_held(T_DETAIL) ? on : dark, t * 1.3f, line);
             face_shape(c, S(bx), S(by), S(dr * 0.42f), face[2].shape, t * 1.6f, face[2].tint);
         }
     } else if (fish_now()) {
         /* Fishing: one big Cross (reel in), where Yes sits */
         yes_pos(&L, &bx, &by);
-        disc(c, S(bx), S(by), S(br), elem_held(T_YES) ? on : dark);
-        ring(c, S(bx), S(by), S(br), t * 1.6f, line);
+        plate(c, S(bx), S(by), S(br), elem_held(T_YES) ? on : dark, t * 1.6f, line);
         face_shape(c, S(bx), S(by), S(br * 0.45f), face[0].shape, t * 2.0f, face[0].tint);
     } else if (g_uictx == UI_TALK || edit_act) {
         /* Talk: the thought bubble (in the editor too, to place) */
         const float ar = act_r(&L);
         act_pos(&L, &bx, &by);
-        disc(c, S(bx), S(by), S(ar), elem_held(T_ACT) ? on : dark);
-        ring(c, S(bx), S(by), S(ar), t * 1.6f, green);
+        plate(c, S(bx), S(by), S(ar), elem_held(T_ACT) ? on : dark, t * 1.6f, green);
         icon(c, S(bx), S(by), S(ar * 0.55f), ICON_TALK, t * 1.3f, icon_col(ICON_TALK, 240));
         if (edit_act) {                                /* and where a door's second choice goes */
             act2_pos(&L, &bx, &by);
-            disc(c, S(bx), S(by), S(ar * 0.8f), dark);
             const int f2 = jp_buttons() ? 0 : 1;       /* the Hall's entrance: Cross in JP/FUC, Circle else */
-            ring(c, S(bx), S(by), S(ar * 0.8f), t * 1.4f, face[f2].tint);
+            plate(c, S(bx), S(by), S(ar * 0.8f), dark, t * 1.4f, face[f2].tint);
             face_shape(c, S(bx), S(by), S(ar * 0.34f), face[f2].shape, t * 2.0f, face[f2].tint);
         }
     } else if (g_uictx == UI_OBJ) {
@@ -1867,8 +1958,7 @@ static void draw_vpad(canvas *c, float s) {
         /* Square, with the object's picture; a door's second choice beside it,
          * with its PSP mark */
         act_pos(&L, &bx, &by);
-        disc(c, S(bx), S(by), S(br), elem_held(T_ACT) ? on : dark);
-        ring(c, S(bx), S(by), S(br), t * 1.6f, green);
+        plate(c, S(bx), S(by), S(br), elem_held(T_ACT) ? on : dark, t * 1.6f, green);
         const uint32_t extra = obj_extra(g_obj_kind, g_obj_dest);
         const int pic = obj_icon(g_obj_kind);
         if (extra || pic < 0 || quest_obj(g_obj_kind) == 0 && g_obj_kind == OBJ_DOOR)   /* doors: the plain mark */
@@ -1877,8 +1967,7 @@ static void draw_vpad(canvas *c, float s) {
         if (extra) {
             const int f = extra == PSP_CTRL_CROSS ? 0 : extra == PSP_CTRL_CIRCLE ? 1 : 3;
             act2_pos(&L, &bx, &by);
-            disc(c, S(bx), S(by), S(br * 0.8f), elem_held(T_ACT2) ? on : dark);
-            ring(c, S(bx), S(by), S(br * 0.8f), t * 1.4f, face[f].tint);
+            plate(c, S(bx), S(by), S(br * 0.8f), elem_held(T_ACT2) ? on : dark, t * 1.4f, face[f].tint);
             face_shape(c, S(bx), S(by), S(br * 0.34f), face[f].shape, t * 2.0f, face[f].tint);
         }
     }
@@ -1886,8 +1975,7 @@ static void draw_vpad(canvas *c, float s) {
         /* the attack pad: Triangle in the middle, Triangle + Circle up,
          * Circle to the sides, R down; the knob follows the finger */
         const float ar = attack_r(&L), x = L.x[G_ATTACK], y = L.y[G_ATTACK], sk = ar * 0.11f;
-        disc(c, S(x), S(y), S(ar), fillc);
-        ring(c, S(x), S(y), S(ar), t, line);
+        plate(c, S(x), S(y), S(ar), fillc, t, line);
         ring(c, S(x), S(y), S(ar * 0.40f), t * 0.7f, va(236, 194, 104, 90));
         const uint32_t held = g_attack_held ? attack_bits(g_attack_kx, g_attack_ky) : 0;
         const uint32_t dim = va(250, 245, 235, 110), lit = va(255, 214, 120, 255);
@@ -1897,8 +1985,7 @@ static void draw_vpad(canvas *c, float s) {
         chevron(c, S(x - ar * 0.76f), S(y), -1, 0, S(sk * 1.1f), t * 1.2f, held == PSP_CTRL_CIRCLE ? lit : dim);
         chevron(c, S(x + ar * 0.76f), S(y), 1, 0, S(sk * 1.1f), t * 1.2f, held == PSP_CTRL_CIRCLE ? lit : dim);
         const float kx = x + (g_attack_held ? g_attack_kx * ar : 0), ky = y + (g_attack_held ? g_attack_ky * ar : 0);
-        disc(c, S(kx), S(ky), S(ar * 0.36f), g_attack_held ? on : va(30, 23, 17, 150));
-        ring(c, S(kx), S(ky), S(ar * 0.36f), t * 1.3f, line);
+        plate(c, S(kx), S(ky), S(ar * 0.36f), g_attack_held ? on : va(30, 23, 17, 150), t * 1.3f, line);
         icon(c, S(kx), S(ky), S(ar * 0.24f), ICON_SWORD, t * 1.3f, held == PSP_CTRL_TRIANGLE ? lit : white);
     }
     {
@@ -1936,21 +2023,18 @@ static void draw_vpad(canvas *c, float s) {
 static void draw_menu_button(canvas *c, float s) {
     const layout L = layout_for((float)c->w / s, (float)c->h / s);
     const float x = L.x[G_MENU] * s, y = L.y[G_MENU] * s, r = menu_r(&L) * s;
-    disc(c, x, y, r, rgba(20, 15, 10, 120));
-    ring(c, x, y, r, 2.2f * s, rgba(236, 194, 104, 170));
+    plate(c, x, y, r, rgba(20, 15, 10, 120), 2.2f * s, rgba(236, 194, 104, 170));
     for (int i = -1; i <= 1; i++) segment(c, x - r * 0.45f, y + i * r * 0.32f, x + r * 0.45f, y + i * r * 0.32f, 2.4f * s, rgba(250, 245, 235, 210));
     if (start_by_menu()) {                             /* hunting and the lobby: Start under it (the chat further down) */
         const float sy = y + r * 2.6f;
-        disc(c, x, sy, r, rgba(20, 15, 10, 120));
-        ring(c, x, sy, r, 2.2f * s, rgba(236, 194, 104, 170));
+        plate(c, x, sy, r, rgba(20, 15, 10, 120), 2.2f * s, rgba(236, 194, 104, 170));
         segment(c, x - r * 0.25f, sy - r * 0.38f, x - r * 0.25f, sy + r * 0.38f, 2.6f * s, rgba(250, 245, 235, 220));
         segment(c, x - r * 0.25f, sy - r * 0.38f, x + r * 0.42f, sy, 2.6f * s, rgba(250, 245, 235, 220));
         segment(c, x - r * 0.25f, sy + r * 0.38f, x + r * 0.42f, sy, 2.6f * s, rgba(250, 245, 235, 220));
     }
     if (mhfu_chat_available()) {                       /* in a room: the chat bubble under them */
         const float cy = y + r * (start_by_menu() ? 5.2f : 2.6f);
-        disc(c, x, cy, r, rgba(20, 15, 10, 120));
-        ring(c, x, cy, r, 2.2f * s, rgba(236, 194, 104, 170));
+        plate(c, x, cy, r, rgba(20, 15, 10, 120), 2.2f * s, rgba(236, 194, 104, 170));
         icon(c, x, cy, r * 0.6f, ICON_CHAT, 2.2f * s, icon_col(ICON_CHAT, 230));
     }
 }
@@ -2141,7 +2225,7 @@ static void draw_editor(canvas *c, float s) {
 
 enum { M_NET, M_NET_CREATE, M_NET_JOIN, M_NET_LEAVE, M_ACH, M_VPAD, M_STYLE, M_PAD, M_EDIT, M_OPACITY, M_SKILLS, M_FPS, M_RES, M_SMOOTH, M_GETHREAD, M_WIDE, M_CHEATS, M_TEXPACK, M_TEXSTYLE, M_TEXINSTALL, M_MOD0, M_MOD1, M_MOD2, M_SAVES, M_FILES, M_CRASH, M_UPDATE, M_ABOUT, M_EXIT,
        M_NET_FIND, M_ROOM0, M_ROOM_END = M_ROOM0 + 8, M_NET_WHERE, M_VOLUME, M_MSENS, M_MLOOK, M_COMBO, M_VIBE, M_SWIPE,
-       M_HUDC };
+       M_HUDC, M_UPSCALE };
 enum { K_TOGGLE, K_CYCLE, K_STEP, K_ACTION };
 static SDL_AtomicInt g_net_busy;        /* a desktop room action is under way */
 typedef struct { int id, kind, restart; const char *text, *help; } menu_item;
@@ -2162,6 +2246,7 @@ static int mouse_sens(void) {
 static const menu_item k_tab_display[] = {
     { M_RES, K_STEP, 1, "Resolution", "The 3D picture's size, a multiple of the PSP's 480x272. Higher is sharper but slower on weak phones. Applies at the next start." },
     { M_SMOOTH, K_CYCLE, 0, "60 FPS", "Interpolation: 60 pictures a second, one made between each two of the game's; the game stays at 30, so nothing runs too fast (a small glitch now and then while running). CWCheat: the game itself at 60; some things run too fast, and a room plays at its slowest player's rate." },
+    { M_UPSCALE, K_CYCLE, 0, "Upscale filter", "How the picture is scaled to the screen. Bilinear: smooth. Nearest: sharp pixels. Bicubic: sharper than bilinear. Sharpen: crisper edges, best at a low Resolution." },
     { M_GETHREAD, K_TOGGLE, 1, "Multi-core drawing (beta)", "Draws the picture on a second CPU core while the game runs on its own, as the PSP's graphics chip did: faster on phones with several cores. Applies at the next start." },
     { M_FPS, K_TOGGLE, 0, "Show FPS", "Shows the frame rate in the top-left corner, and the ping while you are in a room." },
 };
@@ -2323,6 +2408,7 @@ static const char *menu_value(int id) {
     case M_STYLE: return g_style == STYLE_MOBILE ? "Mobile" : "Legacy PSP";
     case M_PAD: return *pad_flag() ? "Combined" : "Separate";
     case M_SWIPE: return g_swipe_tilt ? "Turn and tilt" : "Turn only";
+    case M_UPSCALE: return k_upscale_names[g_upscale > 0 ? g_upscale : 0];
     case M_SMOOTH: return g_fps60 == 2 && mhfu_fps_target() < 60 ? "CWCheat, room at 30" : k_fps_names[g_fps60];
     case M_WIDE: return mhfu_mod_widescreen() ? "On" : "Off";
     case M_HUDC: return !mhfu_mod_hud_corners() ? "Off" : mhfu_mod_widescreen() ? "On" : "On, needs Widescreen";
@@ -2462,6 +2548,7 @@ static int menu_choices(int id, int *at) {
     case M_STYLE: *at = g_style == STYLE_MOBILE; return 2;
     case M_PAD: *at = !*pad_flag(); return 2;
     case M_SWIPE: *at = !g_swipe_tilt; return 2;
+    case M_UPSCALE: *at = g_upscale > 0 ? g_upscale : 0; return 4;
 #ifndef __ANDROID__
     case M_NET_WHERE: *at = g_net_lan || !mhfu_lobby_has_relay(); return 2;
 #endif
@@ -3090,6 +3177,11 @@ static void menu_act(const menu_item *it, int dir) {
     case M_STYLE: g_style = !g_style; touch_release_all(); settings_save(); break;
     case M_PAD: *pad_flag() = !*pad_flag(); touch_release_all(); settings_save(); break;
     case M_SWIPE: g_swipe_tilt = !g_swipe_tilt; settings_save(); break;
+    case M_UPSCALE:
+        g_upscale = ((g_upscale > 0 ? g_upscale : 0) + (dir < 0 ? 3 : 1)) % 4;
+        psp_render_gl_set_upscale(g_upscale);
+        settings_save();
+        break;
     case M_SKILLS: g_skills_on = !g_skills_on; touch_release_all(); settings_save(); break;
     case M_FPS: g_show_fps = !g_show_fps; g_show_fps_init = g_show_fps; settings_save(); break;
     case M_SMOOTH: fps_mode_set((g_fps60 + 1) % 3); settings_save(); break;
@@ -3485,6 +3577,7 @@ static int overlay_sig_now(overlay_sig *g) {
     g->rheld |= g_stick_run << 1;
     g->okind |= (g_uictx == UI_WINDOW ? box_menu() : 0) << 16;
     g->combos = g_combo[0] ^ g_combo[1] << 3 ^ g_combo[2] << 7;
+    g->vis |= gather_near() << 1;
     return 1;
 }
 
@@ -3788,6 +3881,7 @@ int mhfu_window_gl(void) {
     if (g_fps60) fps_mode_set(g_fps60);
     if (g_wide) mhfu_mod_set_widescreen(1);
     if (g_hudc) mhfu_mod_set_hud_corners(1);
+    if (g_upscale >= 0) psp_render_gl_set_upscale(g_upscale);
     for (int i = 0; i < mhfu_mod_count(); i++)
         if (g_mod_set[i] >= 0) mhfu_mod_set(i, g_mod_set[i]);
     wake(g_ev_wake);

@@ -1,0 +1,200 @@
+diff --git a/include/psprecomp/render.h b/include/psprecomp/render.h
+index fe4ef68..7691a18 100644
+--- a/include/psprecomp/render.h
++++ b/include/psprecomp/render.h
+@@ -188,6 +188,11 @@ extern int psp_render_between_n, psp_render_between_prim;
+  * PSP's aspect (for a game told to draw wider: a widescreen hack). Any time,
+  * from any thread. */
+ void psp_render_gl_set_stretch(int on);
++/* How the picture is scaled to the window: 0 bilinear (default), 1 nearest,
++ * 2 bicubic, 3 sharpen. PSPRECOMP_UPSCALE / MHFU_UPSCALE = linear|nearest|
++ * bicubic|sharp sets the first value. Any thread, any time. */
++void psp_render_gl_set_upscale(int mode);
++int psp_render_gl_upscale(void);
+ /* While stretched: 2D drawn at the window's sides instead of a 16:9-ish middle
+  * (an ultrawide HUD in the corners). 2D draws that touch are one element; an
+  * element reaching left of `left` (PSP pixels) and not right of `right` is
+diff --git a/src/render_gl.c b/src/render_gl.c
+index 56a93ef..a3a0e17 100644
+--- a/src/render_gl.c
++++ b/src/render_gl.c
+@@ -705,6 +705,11 @@ static size_t   g_last_draw = (size_t)-1;   /* offset of this frame's last C_DRA
+ /* How much narrower 2D is drawn while the picture is stretched over a window
+  * wider than the PSP's 480:272 (present() sets it): 1 when not. */
+ static volatile float g_hud_k = 1.0f;
++/* The same, upright, for a window narrower than the PSP's (a 4:3 monitor):
++ * 2D drawn that much shorter about the screen's middle. */
++static volatile float g_hud_ky = 1.0f;
++static int upscale_mode(void);         /* psp_render_gl_set_upscale */
++static const char *const k_upscale_name[4] = { "bilinear", "nearest", "bicubic", "sharpen" };
+ /* psp_render_gl_set_hud_corners: 2D narrowed toward the window's sides. */
+ static volatile int   g_hud_corners;
+ static volatile float g_hud_left = 160.0f, g_hud_right = 320.0f, g_hud_top = 0.0f;
+@@ -844,6 +849,14 @@ static int tex_filter_nearest(void) {
+     return v;
+ }
+ static int atest_off(void) {
++    static int v = -1;
++    if (v < 0) v = env_flag("PSPRECOMP_ATEST", "MHFU_ATEST", "none");
++    return v;
++}
++/* MHFU_ATEST=0 was issue #6's AMD text workaround (alpha test off everywhere),
++ * which also took the cut-outs off foliage (issue #35): it now means "no alpha
++ * test in 2D", 3D keeps it. "none" turns it off everywhere. */
++static int atest_2d_all(void) {
+     static int v = -1;
+     if (v < 0) v = env_flag("PSPRECOMP_ATEST", "MHFU_ATEST", "0");
+     return v;
+@@ -1007,9 +1020,10 @@ static void gl_draw(int prim, const psp_vertex *v, int count, const psp_draw_sta
+          * drops MHFU's font strokes; MHFU_ATEST=0 brought them back but also dropped it
+          * from foliage. A blended 2D draw shows alpha 0 as nothing anyway, so skip it
+          * there only. PSPRECOMP_ATEST=1 (or MHFU_ATEST=1) keeps it everywhere. */
+-        const int atest_2d_skip = count > 0 && v[0].w <= 0.0f && st->blend && (st->atest_ref & 0xFF) == 0 &&
+-                                  (st->atest_func == 3 || st->atest_func == 6) &&
+-                                  !atest_2d_keep();
++        const int atest_2d_skip = count > 0 && v[0].w <= 0.0f &&
++                                  (atest_2d_all() ||
++                                   (st->blend && (st->atest_ref & 0xFF) == 0 &&
++                                    (st->atest_func == 3 || st->atest_func == 6) && !atest_2d_keep()));
+         if (st->atest && !atest_off() && !atest_2d_skip) {
+             s.mode[0] |= MODE_ATEST;
+             s.mode[2] = st->atest_func;
+@@ -1041,9 +1055,34 @@ static void gl_draw(int prim, const psp_vertex *v, int count, const psp_draw_sta
+     /* With the HUD in the corners (psp_render_gl_set_hud_corners) the draw is
+      * only noted here (hud_note) and narrowed at the frame's end with the
+      * draws it touches (hud_apply): one element (a box, its text) moves whole. */
+-    const float hk = g_hud_k;
++    const float hk = g_hud_k, hky = g_hud_ky;
+     int hud_rec = 0;
+     float hx0 = 0, hy0 = 0, hx1 = 0, hy1 = 0;
++    if (hky < 0.999f && count > 0 && fb->w >= SW && fb->h >= SH) {
++        float y0 = v[0].fy, y1 = v[0].fy;
++        int flat2d = 1;
++        for (int i = 0; i < count && flat2d; i++) {
++            if (v[i].w != 0.0f) flat2d = 0;
++            if (v[i].fy < y0) y0 = v[i].fy;
++            if (v[i].fy > y1) y1 = v[i].fy;
++        }
++        if (flat2d && y1 - y0 < (float)SH - 8.0f) {     /* a background (full height) stays stretched */
++            static psp_vertex *nvy;
++            static int ncapy;
++            if (count > ncapy) {
++                psp_vertex *p = (psp_vertex *)realloc(nvy, sizeof *nvy * (size_t)count);
++                if (p) { nvy = p; ncapy = count; }
++            }
++            if (count <= ncapy) {
++                const float cy = (float)SH * 0.5f;
++                for (int i = 0; i < count; i++) {
++                    nvy[i] = v[i];
++                    nvy[i].fy = cy + (v[i].fy - cy) * hky;
++                }
++                v = nvy;
++            }
++        }
++    }
+     if (hk < 0.999f && count > 0 && fb->w >= SW && fb->h >= SH) {
+         float x0 = v[0].fx, x1 = v[0].fx, y0 = v[0].fy, y1 = v[0].fy;
+         int flat2d = 1;
+@@ -1258,12 +1297,44 @@ static const char *VS_BLIT =
+     "out vec2 v_uv;\n"
+     "void main() { gl_Position = a_pos; v_uv = a_uv; }\n";
+ 
++/* u_mode.x: keep alpha (the overlay); u_mode.y: the upscale filter
++ * (psp_render_gl_set_upscale): 0 bilinear, 1 nearest, 2 bicubic (Catmull-Rom,
++ * 9 bilinear taps), 3 sharpen (unsharp mask clamped to the neighbours: no halos). */
+ static const char *FS_BLIT =
+     "uniform sampler2D u_tex;\n"
+     "uniform ivec4 u_mode;\n"
+     "in vec2 v_uv;\n"
+     "out vec4 o_col;\n"
+-    "void main() { vec4 t = texture(u_tex, v_uv); o_col = u_mode.x != 0 ? t : vec4(t.rgb, 1.0); }\n";
++    "vec4 catrom(vec2 uv) {\n"
++    "    vec2 ts = vec2(textureSize(u_tex, 0));\n"
++    "    vec2 sp = uv * ts, tp = floor(sp - 0.5) + 0.5, f = sp - tp;\n"
++    "    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);\n"
++    "    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);\n"
++    "    vec2 w12 = w1 + w2, t0 = (tp - 1.0) / ts, t3 = (tp + 2.0) / ts, t12 = (tp + w2 / w12) / ts;\n"
++    "    vec4 c = (texture(u_tex, vec2(t0.x, t0.y)) * w0.x + texture(u_tex, vec2(t12.x, t0.y)) * w12.x +\n"
++    "              texture(u_tex, vec2(t3.x, t0.y)) * w3.x) * w0.y;\n"
++    "    c += (texture(u_tex, vec2(t0.x, t12.y)) * w0.x + texture(u_tex, vec2(t12.x, t12.y)) * w12.x +\n"
++    "          texture(u_tex, vec2(t3.x, t12.y)) * w3.x) * w12.y;\n"
++    "    c += (texture(u_tex, vec2(t0.x, t3.y)) * w0.x + texture(u_tex, vec2(t12.x, t3.y)) * w12.x +\n"
++    "          texture(u_tex, vec2(t3.x, t3.y)) * w3.x) * w3.y;\n"
++    "    return clamp(c, 0.0, 1.0);\n"
++    "}\n"
++    "vec4 sharp(vec2 uv) {\n"
++    "    vec2 px = 1.0 / vec2(textureSize(u_tex, 0));\n"
++    "    vec4 c = texture(u_tex, uv);\n"
++    "    vec4 n = texture(u_tex, uv + vec2(0.0, -px.y)), s = texture(u_tex, uv + vec2(0.0, px.y));\n"
++    "    vec4 e = texture(u_tex, uv + vec2(px.x, 0.0)), w = texture(u_tex, uv + vec2(-px.x, 0.0));\n"
++    "    vec4 lo = min(c, min(min(n, s), min(e, w))), hi = max(c, max(max(n, s), max(e, w)));\n"
++    "    return clamp(c + (c - (n + s + e + w) * 0.25) * 0.8, lo, hi);\n"
++    "}\n"
++    "void main() {\n"
++    "    vec4 t;\n"
++    "    if (u_mode.y == 1) t = texelFetch(u_tex, ivec2(v_uv * vec2(textureSize(u_tex, 0))), 0);\n"
++    "    else if (u_mode.y == 2) t = catrom(v_uv);\n"
++    "    else if (u_mode.y == 3) t = sharp(v_uv);\n"
++    "    else t = texture(u_tex, v_uv);\n"
++    "    o_col = u_mode.x != 0 ? t : vec4(t.rgb, 1.0);\n"
++    "}\n";
+ 
+ typedef struct { GLuint fbo, tex, depth; int w, h; } rfb;   /* w, h in real pixels */
+ 
+@@ -1392,8 +1463,11 @@ static int setup(void) {
+         fprintf(stderr, "render_gl: %s / %s / %s\n", vn ? vn : "?", rn ? rn : "?", vs ? vs : "?");
+         fprintf(stderr, "render_gl: depth inset %s, uv nudge %s\n", z_inset() ? "on" : "off",
+                 uv_nudge() > 0.0f ? "on" : "off");
+-        fprintf(stderr, "render_gl: 2D filter %s, alpha test %s\n", tex_filter_nearest() ? "nearest" : "game's",
+-                atest_off() ? "off" : atest_2d_keep() ? "on" : "on (2D alpha>0 skipped)");
++        fprintf(stderr, "render_gl: 2D filter %s, upscale %s, alpha test %s\n", tex_filter_nearest() ? "nearest" : "game's",
++                k_upscale_name[upscale_mode()],
++                atest_off() ? "off" : atest_2d_all() ? "on in 3D (2D skipped)" : atest_2d_keep() ? "on" : "on (2D alpha>0 skipped)");
++        if (vn && (strstr(vn, "AMD") || strstr(vn, "ATI") || (rn && strstr(rn, "Radeon"))))
++            fprintf(stderr, "render_gl: AMD GPU (issue #6 text fixes on by default; MHFU_ATEST=0 skips 2D alpha tests only)\n");
+     }
+     find_formats();
+     g_prog = program(VS_DRAW, FS_DRAW);
+@@ -1606,12 +1680,19 @@ static void present(const c_present *c) {
+     if (src_tex) {
+         /* Letterboxed at the PSP's aspect, or stretched over the window. */
+         g_hud_k = g_stretch && (float)ww * SH > (float)wh * SW ? ((float)SW * (float)wh) / ((float)SH * (float)ww) : 1.0f;
++        g_hud_ky = g_stretch && (float)ww * SH < (float)wh * SW ? ((float)SH * (float)ww) / ((float)SW * (float)wh) : 1.0f;
+         float w = (float)ww, h = w * SH / SW;
+         if (g_stretch) h = (float)wh;
+         else if (h > (float)wh) { h = (float)wh; w = h * SW / SH; }
+         const float x0 = ((float)ww - w) / 2, y0 = ((float)wh - h) / 2;
+         glBindTexture(GL_TEXTURE_2D, src_tex);
+-        glUniform4i(g_b_mode, 0, 0, 0, 0);
++        /* a game draw may have left it NEAREST (bind_texture sets it per draw):
++         * bilinear, bicubic and sharpen want it linear */
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        glUniform4i(g_b_mode, 0, upscale_mode(), 0, 0);
+         blit_quad(x0, y0, x0 + w, y0 + h, ww, wh, 0, 0, u1, v1);
+     }
+ 
+@@ -1730,6 +1811,21 @@ static void play(gframe *f, int what, const gbuf *vtx) {
+ 
+ void psp_render_gl_set_interpolation(int on) { g_interp = on ? 1 : 0; psp_ge_set_between(g_interp); }
+ void psp_render_gl_set_stretch(int on) { g_stretch = on ? 1 : 0; }
++
++static volatile int g_upscale = -1;   /* -1: PSPRECOMP_UPSCALE / MHFU_UPSCALE not read yet */
++static int upscale_mode(void) {
++    if (g_upscale < 0) {
++        static const char *const names[] = { "linear", "nearest", "bicubic", "sharp" };
++        const char *e = getenv("PSPRECOMP_UPSCALE");
++        if (!e || !*e) e = getenv("MHFU_UPSCALE");
++        int m = 0;
++        for (int i = 0; e && i < 4; i++) if (!strcmp(e, names[i])) m = i;
++        g_upscale = m;
++    }
++    return g_upscale;
++}
++void psp_render_gl_set_upscale(int mode) { g_upscale = mode >= 0 && mode <= 3 ? mode : 0; }
++int psp_render_gl_upscale(void) { return upscale_mode(); }
+ int  psp_render_gl_interpolation(void) { return g_interp; }
+ 
+ static gframe   g_cur;                       /* the render thread's copy of the frame */

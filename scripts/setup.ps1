@@ -326,6 +326,9 @@ if ($LASTEXITCODE) { throw "the 60 fps patch did not apply" }
 # (tools/mods_patch.py); it also writes their data, gen_ovl\mods_builtin.c.
 python (Join-Path $repo "tools\mods_patch.py") $gen $ovlGen @regionArgs
 if ($LASTEXITCODE) { throw "the mods patch did not apply" }
+# The game thread waits for the GE instead of spinning on its finish flag (tools/spin_patch.py).
+python (Join-Path $repo "tools\spin_patch.py") $gen
+if ($LASTEXITCODE) { throw "the GE spin patch did not apply" }
 
 # --- 5. the host --------------------------------------------------------------
 

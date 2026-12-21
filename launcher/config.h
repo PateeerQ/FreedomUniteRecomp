@@ -34,6 +34,7 @@ struct Config {
     int  volume = 100;                  // the game's master volume, percent (MHFU_VOLUME)
     int  mouse_sens = 100;              // the mouse camera's sensitivity, percent (MHFU_MOUSE_SENS)
     bool widescreen = false;            // fill the window (MHFU_WIDESCREEN)
+    int  upscale = 0;                   // the picture's scaling: 0 bilinear, 1 nearest, 2 bicubic, 3 sharpen (MHFU_UPSCALE)
     bool hud_corners = false;           // with widescreen: the HUD at the corners while hunting (MHFU_HUD_CORNERS)
     bool texpack = true;                // a texture pack, when there is one (MHFU_TEXPACK=0 when off)
     std::string texpack_dir;            // its folder; empty: <root>/textures/<game id>

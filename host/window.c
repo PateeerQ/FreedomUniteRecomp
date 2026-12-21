@@ -190,6 +190,7 @@ enum {
     ID_CREATE = 100, ID_JOIN, ID_LEAVE, ID_ABOUT,
     ID_DLG_OK, ID_DLG_CANCEL, ID_PASS_EDIT, ID_CODE_EDIT, ID_ROOM_LIST, ID_REFRESH, ID_TEXT_EDIT,
     ID_WHERE_NET, ID_WHERE_LAN, ID_MOUSE_LOOK, ID_WIDESCREEN, ID_HUD_CORNERS,
+    ID_UPSCALE = 190,                    /* + 0..3: bilinear, nearest, bicubic, sharpen */
     ID_VOLUME = 200,                     /* + 0..10: 0 %, 10 % ... 100 % */
     ID_SENS = 220,                       /* + an index into k_sens */
     ID_MOD = 240,                        /* + a built-in mod's index (mods.c) */
@@ -512,6 +513,12 @@ static HMENU make_menu(void) {
     AppendMenuA(opt, MF_SEPARATOR, 0, NULL);
     AppendMenuA(opt, MF_STRING, ID_WIDESCREEN, "&Widescreen (fill the window)");
     AppendMenuA(opt, MF_STRING, ID_HUD_CORNERS, "&HUD in the corners (widescreen, beta)");
+    {
+        static const char *const names[4] = { "&Bilinear (smooth)", "&Nearest (pixels)", "Bi&cubic (sharper)", "&Sharpen" };
+        HMENU up = CreatePopupMenu();
+        for (int i = 0; i < 4; i++) AppendMenuA(up, MF_STRING, ID_UPSCALE + i, names[i]);
+        AppendMenuA(opt, MF_POPUP, (UINT_PTR)up, "&Upscale filter");
+    }
     if (mhfu_mod_count()) {
         HMENU mods = CreatePopupMenu();
         for (int i = 0; i < mhfu_mod_count(); i++) AppendMenuA(mods, MF_STRING, ID_MOD + i, mhfu_mod_name(i));
@@ -553,6 +560,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 mhfu_mod_set(i, !mhfu_mod_on(i));
                 snprintf(key, sizeof key, "mod_%s", mhfu_mod_id(i));
                 option_save(key, mhfu_mod_on(i));
+            } else if (LOWORD(wp) >= ID_UPSCALE && LOWORD(wp) < ID_UPSCALE + 4) {
+                psp_render_gl_set_upscale(LOWORD(wp) - ID_UPSCALE);
+                option_save("upscale", LOWORD(wp) - ID_UPSCALE);
             } else if (LOWORD(wp) >= ID_SENS && LOWORD(wp) < ID_SENS + N_SENS) {
                 InterlockedExchange(&g_mouse_sens, k_sens[LOWORD(wp) - ID_SENS]);
                 option_save("mouse_sens", (int)g_mouse_sens);
@@ -574,6 +584,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         CheckMenuItem(m, ID_MOUSE_LOOK, MF_BYCOMMAND | (g_mlook_lock ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(m, ID_WIDESCREEN, MF_BYCOMMAND | (mhfu_mod_widescreen() ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(m, ID_HUD_CORNERS, MF_BYCOMMAND | (mhfu_mod_hud_corners() ? MF_CHECKED : MF_UNCHECKED));
+        for (int i = 0; i < 4; i++)
+            CheckMenuItem(m, ID_UPSCALE + i, MF_BYCOMMAND | (psp_render_gl_upscale() == i ? MF_CHECKED : MF_UNCHECKED));
         for (int i = 0; i < mhfu_mod_count(); i++)
             CheckMenuItem(m, ID_MOD + i, MF_BYCOMMAND | (mhfu_mod_on(i) ? MF_CHECKED : MF_UNCHECKED));
         return 0;
