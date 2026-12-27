@@ -1,0 +1,62 @@
+diff --git a/include/psprecomp/render.h b/include/psprecomp/render.h
+index 7691a18..fd13255 100644
+--- a/include/psprecomp/render.h
++++ b/include/psprecomp/render.h
+@@ -127,6 +127,11 @@ typedef struct {
+     /* The last frame shown, 480x272 as 0xAABBGGRR, for backends whose pixels
+      * are not in guest memory. 0 on success; NULL or -1 means "read memory". */
+     int  (*capture)(uint32_t *rgba);
++
++    /* Optional: nonzero while present() would block on the frame before it.
++     * present() runs with the guest's CPU held, so the caller lets the other
++     * guest threads run until this is 0. */
++    int  (*busy)(void);
+ } psp_render_backend;
+ 
+ /* Select a backend by name ("software", "null", ...). Returns 0 on success,
+diff --git a/src/hle/display.c b/src/hle/display.c
+index 9740a26..bbe656c 100644
+--- a/src/hle/display.c
++++ b/src/hle/display.c
+@@ -123,6 +123,14 @@ void psp_display_frame_stats(uint64_t *flips, uint64_t *max_gap_us) {
+ 
+ static void hle_SetFrameBuf(void) {
+     /* (topaddr, bufferwidth, pixelformat, sync) */
++#if PSPRECOMP_REAL_THREADS
++    /* The render thread is still at the frame before (in-between frames with
++     * vsync fill the whole frame time, so a display a hair slower than the
++     * game keeps it there for good). Waiting inside present() held the CPU,
++     * and the sound threads starved while the picture stayed at full rate. */
++    const psp_render_backend *be = psp_render_current();
++    while (be->busy && be->busy()) psp_threadman_yield();
++#endif
+     const uint64_t now = flip_now_us();
+     if (g_flip_last_us && now - g_flip_last_us > g_flip_max_us) g_flip_max_us = now - g_flip_last_us;
+     g_flip_last_us = now;
+diff --git a/src/render_gl.c b/src/render_gl.c
+index a3a0e17..6a67b2c 100644
+--- a/src/render_gl.c
++++ b/src/render_gl.c
+@@ -1204,6 +1204,13 @@ static void gl_present(void) {
+     g_last_draw = (size_t)-1;
+ }
+ 
++static int gl_busy(void) {
++    host_mutex_lock(&g_m);
++    const int busy = g_started && g_pending >= 0;
++    host_mutex_unlock(&g_m);
++    return busy;
++}
++
+ static int gl_capture(uint32_t *rgba) {
+     host_mutex_lock(&g_m);
+     g_want_capture = 1;
+@@ -1235,7 +1242,7 @@ static int  gl_init(int w, int h) { (void)w; (void)h; return g_started ? 0 : -1;
+ static void gl_noop(void) { }
+ 
+ const psp_render_backend psp_render_gl = {
+-    "gl", gl_init, gl_noop, gl_target, gl_draw, gl_noop, gl_present, gl_capture
++    "gl", gl_init, gl_noop, gl_target, gl_draw, gl_noop, gl_present, gl_capture, gl_busy
+ };
+ 
+ /* ---- render thread ------------------------------------------------------- */
