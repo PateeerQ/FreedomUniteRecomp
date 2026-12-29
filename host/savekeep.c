@@ -4,6 +4,7 @@
 #endif
 #include "savekeep.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -409,8 +410,41 @@ int mhfu_saves_current(const char *root, const char *save, mhfu_save_backup *out
     return r;
 }
 
+/* The save's folder, made if it is not there. */
+static void make_live(const char *root, const char *save, char live[PATH_CAP]) {
+    live_dir(root, save, live);
+    for (char *s = live + strlen(root) + 1; (s = strchr(s, '/')) != NULL; s++) { *s = 0; make_dir(live); *s = '/'; }
+    make_dir(live);
+}
+
+static void drop_parts(const char *live, char (*names)[NAME_CAP], int n) {
+    char p[PATH_CAP];
+    for (int i = 0; i < n; i++) { snprintf(p, sizeof p, "%s/%s.part", live, names[i]); remove_file(p); }
+}
+
+/* The n files that wait as .part beside the save take its place. */
+static int swap_in(const char *live, char (*names)[NAME_CAP], int n, char *err, size_t cap) {
+    static char old[FILES][NAME_CAP];
+    char p[PATH_CAP], q[PATH_CAP];
+    for (int i = 0; i < n; i++) {
+        snprintf(q, sizeof q, "%s/%s", live, names[i]);
+        if (part_in(q) == 0) continue;
+        drop_parts(live, names + i + 1, n - i - 1);
+        snprintf(err, cap, "The save's files are in use by another program. Close it and try again. "
+                           "The save you had is the newest backup.");
+        return -1;
+    }
+    const int m = save_files(live, old);             /* what only the other save had */
+    for (int i = 0; i < m; i++) {
+        int in = 0;
+        for (int j = 0; j < n; j++) in |= !strcmp(old[i], names[j]);
+        if (!in) { snprintf(p, sizeof p, "%s/%s", live, old[i]); remove_file(p); }
+    }
+    return 0;
+}
+
 static int restore(const char *root, const mhfu_save_backup *b, char *err, size_t cap) {
-    static char names[FILES][NAME_CAP], old[FILES][NAME_CAP];
+    static char names[FILES][NAME_CAP];
     char from[PATH_CAP], live[PATH_CAP], p[PATH_CAP], q[PATH_CAP];
     mhfu_save_backup check;
     if (!plain_name(b->save) || !parse_id(b->id, &check)) { snprintf(err, cap, "That is not a backup."); return -1; }
@@ -423,32 +457,17 @@ static int restore(const char *root, const mhfu_save_backup *b, char *err, size_
         snprintf(err, cap, "The save you have now could not be backed up, so nothing was changed. Is the disk full?");
         return -1;
     }
-    live_dir(root, b->save, live);
-    for (char *s = live + strlen(root) + 1; (s = strchr(s, '/')) != NULL; s++) { *s = 0; make_dir(live); *s = '/'; }
-    make_dir(live);
+    make_live(root, b->save, live);
     /* All of it beside the save first; only then file by file into its place. */
     for (int i = 0; i < n; i++) {
         snprintf(p, sizeof p, "%s/%s", from, names[i]);
         snprintf(q, sizeof q, "%s/%s", live, names[i]);
         if (copy_part(p, q) == 0) continue;
-        while (i-- > 0) { snprintf(q, sizeof q, "%s/%s.part", live, names[i]); remove_file(q); }
+        drop_parts(live, names, i);
         snprintf(err, cap, "The backup could not be copied back, so nothing was changed. Is the disk full?");
         return -1;
     }
-    for (int i = 0; i < n; i++) {
-        snprintf(q, sizeof q, "%s/%s", live, names[i]);
-        if (part_in(q) == 0) continue;
-        while (++i < n) { snprintf(q, sizeof q, "%s/%s.part", live, names[i]); remove_file(q); }
-        snprintf(err, cap, "The save's files are in use by another program. Close it and go back once more. "
-                           "The save you had is the newest backup.");
-        return -1;
-    }
-    const int m = save_files(live, old);             /* what only the other save had */
-    for (int i = 0; i < m; i++) {
-        int in = 0;
-        for (int j = 0; j < n; j++) in |= !strcmp(old[i], names[j]);
-        if (!in) { snprintf(p, sizeof p, "%s/%s", live, old[i]); remove_file(p); }
-    }
+    if (swap_in(live, names, n, err, cap) != 0) return -1;
     prune(root, b->save);
     return 0;
 }
@@ -459,6 +478,101 @@ int mhfu_saves_restore(const char *root, const mhfu_save_backup *b, int freeze, 
     int r = -1;
     if (g_frozen) snprintf(err, cap, "The game is closing already.");
     else if ((r = restore(root, b, err, cap)) == 0 && freeze) g_frozen = 1;
+    unlock();
+    return r;
+}
+
+/* ---- a save from elsewhere (the cloud) ---- */
+
+/* The bytes as path.part, read again. */
+static int data_part(const char *path, const mhfu_save_file *f) {
+    char part[PATH_CAP];
+    size_t n;
+    if (put_part(path, f->data, f->size) != 0 || part_name(path, part) != 0) return -1;
+    void *b = whole(part, &n);
+    const int same = b && n == f->size && (!n || !memcmp(b, f->data, n));
+    free(b);
+    if (!same) remove_file(part);
+    return same ? 0 : -1;
+}
+
+/* As Windows compares them. */
+static int same_name(const char *a, const char *b) {
+    for (; *a && tolower((unsigned char)*a) == tolower((unsigned char)*b); a++, b++) {}
+    return tolower((unsigned char)*a) == tolower((unsigned char)*b);
+}
+
+static int take_names(const char *save, const mhfu_save_file *f, int n, char (*names)[NAME_CAP]) {
+    size_t total = 0;
+    if (!plain_name(save) || n < 1 || n > FILES) return -1;
+    for (int i = 0; i < n; i++) {
+        if (!plain_name(f[i].name) || is_part(f[i].name)) return -1;
+        for (int j = 0; j < i; j++) if (same_name(names[j], f[i].name)) return -1;
+        snprintf(names[i], NAME_CAP, "%s", f[i].name);
+        total += f[i].size;
+    }
+    return total ? 0 : -1;
+}
+
+static int take(const char *root, const char *save, const mhfu_save_file *f, int n, char *err, size_t cap) {
+    static char names[FILES][NAME_CAP];
+    char live[PATH_CAP], q[PATH_CAP];
+    if (take_names(save, f, n, names) != 0) { snprintf(err, cap, "That is not a save. Nothing was changed."); return -1; }
+    if (put_aside(root, save) == -1) {
+        snprintf(err, cap, "The save you have now could not be backed up, so nothing was changed. Is the disk full?");
+        return -1;
+    }
+    make_live(root, save, live);
+    for (int i = 0; i < n; i++) {
+        snprintf(q, sizeof q, "%s/%s", live, names[i]);
+        if (data_part(q, &f[i]) == 0) continue;
+        drop_parts(live, names, i);
+        snprintf(err, cap, "The save could not be written, so nothing was changed. Is the disk full?");
+        return -1;
+    }
+    if (swap_in(live, names, n, err, cap) != 0) return -1;
+    prune(root, save);
+    return 0;
+}
+
+int mhfu_saves_take(const char *root, const char *save, const mhfu_save_file *f, int n, char *err, size_t cap) {
+    if (cap) err[0] = 0;
+    lock();
+    int r = -1;
+    if (g_frozen) snprintf(err, cap, "The game is closing already.");
+    else r = take(root, save, f, n, err, cap);
+    unlock();
+    return r;
+}
+
+static int take_aside(const char *root, const char *save, const mhfu_save_file *f, int n, const mhfu_save_backup *when) {
+    static mhfu_save_backup all[KEPT_MAX];
+    static char names[FILES][NAME_CAP];
+    char dir[PATH_CAP], to[PATH_CAP], part[PATH_CAP], q[PATH_CAP];
+    if (take_names(save, f, n, names) != 0) return -1;
+    snprintf(to, sizeof to, "%s/save-backups", root);
+    make_dir(to);
+    kept_dir(root, save, dir);
+    make_dir(dir);
+    const int k = kept(root, save, all);
+    snprintf(to, sizeof to, "%s/%04lld-%04d%02d%02d-%02d%02d%02d", dir, k ? all[0].seq + 1 : 1,
+             when->year, when->month, when->day, when->hour, when->minute, when->second);
+    if (!parse_id(to + strlen(dir) + 1, &all[0])) return -1;
+    if (snprintf(part, sizeof part, "%s.part", to) >= (int)sizeof part) return -1;
+    if (kind_of(part)) drop(part);
+    make_dir(part);
+    for (int i = 0; i < n; i++) {
+        snprintf(q, sizeof q, "%s/%s", part, names[i]);
+        if (data_part(q, &f[i]) != 0 || part_in(q) != 0) { drop(part); return -1; }
+    }
+    if (replace(part, to) != 0) { drop(part); return -1; }
+    prune(root, save);
+    return 0;
+}
+
+int mhfu_saves_take_aside(const char *root, const char *save, const mhfu_save_file *f, int n, const mhfu_save_backup *when) {
+    lock();
+    const int r = take_aside(root, save, f, n, when);
     unlock();
     return r;
 }

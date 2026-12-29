@@ -308,7 +308,7 @@ public class SetupActivity extends Activity {
                     + "from it by itself. Or put the .pgf files (PPSSPP's assets/flash0/font) in the game's folder "
                     + "and choose it.";
         if (problem == null) {
-            savesThen(this::crashThenStart);
+            savesThen(this::cloudThenStart);
             return;
         }
         askFolder(problem);
@@ -360,6 +360,9 @@ public class SetupActivity extends Activity {
         }).start();
     }
 
+    /** After the save folder: the cloud save, which may have a newer one still. */
+    private void cloudThenStart() { CloudDialogs.beforePlaying(this, this::crashThenStart); }
+
     /** The game crashed last time: once, the crash log, for a report. Then the game. */
     private void crashThenStart() {
         File crash = CrashLog.file(this);
@@ -393,7 +396,7 @@ public class SetupActivity extends Activity {
     @Override
     protected void onActivityResult(int what, int result, Intent data) {
         if (what == PICK_SAVES) {
-            Runnable next = afterSaves != null ? afterSaves : this::crashThenStart;
+            Runnable next = afterSaves != null ? afterSaves : this::cloudThenStart;
             if (result == RESULT_OK && data != null && data.getData() != null) {
                 try {
                     SaveSync.choose(this, data.getData());

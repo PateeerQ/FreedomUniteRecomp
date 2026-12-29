@@ -51,6 +51,13 @@ int  mhfu_saves_current(const char *root, const char *save, mhfu_save_backup *ou
  * 0 done; -1 failed, `err` says why. */
 int  mhfu_saves_restore(const char *root, const mhfu_save_backup *b, int freeze, char *err, size_t cap);
 
+/* A save from elsewhere (the cloud), whole in memory, takes the place of the one there
+ * is now, which becomes a backup first, or nothing is changed. 0 done; -1: `err`. */
+typedef struct { const char *name; const void *data; size_t size; } mhfu_save_file;
+int  mhfu_saves_take(const char *root, const char *save, const mhfu_save_file *f, int n, char *err, size_t cap);
+/* ... or only becomes the newest backup, saved at `when`. 0 done, -1 failed. */
+int  mhfu_saves_take_aside(const char *root, const char *save, const mhfu_save_file *f, int n, const mhfu_save_backup *when);
+
 /* "28 Dec 2026, 17:40:05" */
 void mhfu_saves_when(const mhfu_save_backup *b, char *out, size_t cap);
 

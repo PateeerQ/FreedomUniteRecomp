@@ -332,7 +332,7 @@ function(mhfu_add_host target gen_dir ovl_dir)
         # Android has some C++ (its HID code): linked with the C++ driver, so the
         # static libc++ (ANDROID_STL=c++_static) comes in. CXX is enabled at the top:
         # enabled in here, its link rule was empty ("cd . && cd .") and no .so came out.
-        add_library(${target} SHARED ${MHFU_HOST_SOURCES} host/android.c ${gen_sources})
+        add_library(${target} SHARED ${MHFU_HOST_SOURCES} host/android.c host/cloud_jni.c ${gen_sources})
         set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)
         target_link_libraries(${target} PRIVATE android log EGL GLESv3 OpenSLES)
     else()

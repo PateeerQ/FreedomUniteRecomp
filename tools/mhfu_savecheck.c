@@ -123,10 +123,37 @@ int main(int argc, char **argv) {
     rmdir(LIVE "PARAM.SFO.part");
 #endif
 
+    /* one from elsewhere (the cloud) */
+    static char big[BIG];
+    memset(big, 'a' + 50 % 26, sizeof big);
+    snprintf(big, sizeof big, "save 50");
+    mhfu_save_file cloud[2] = { { "MHP2NDG.BIN", big, sizeof big }, { "PARAM.SFO", "save 50", 7 } };
+    const mhfu_save_backup at = { "", "", 0, 2026, 12, 28, 17, 40, 5 };
+    CHECK(mhfu_saves_take(".", SAVE, cloud, 2, err, sizeof err) == 0 && number(LIVE) == 50, "a save from elsewhere takes its place");
+    n = mhfu_saves_list(".", l, MHFU_SAVES_LIST);
+    CHECK(n == MHFU_SAVES_KEPT && kept_number(&l[0]) == 15, "the one there was is the newest backup");
+    snprintf(big, sizeof big, "save 76");            /* the same letters: 76 % 26 == 50 % 26 */
+    CHECK(mhfu_saves_take_aside(".", SAVE, cloud, 2, &at) == 0 && number(LIVE) == 50, "or it is only put aside");
+    n = mhfu_saves_list(".", l, MHFU_SAVES_LIST);
+    CHECK(n == MHFU_SAVES_KEPT && kept_number(&l[0]) == 76 && l[0].hour == 17 && l[0].second == 5, "as the newest backup, with its time");
+    make_dir(LIVE "PARAM.SFO.part");
+    CHECK(mhfu_saves_take(".", SAVE, cloud, 2, err, sizeof err) == -1 && number(LIVE) == 50 && !exists(LIVE "MHP2NDG.BIN.part"), "one that cannot be written changes nothing");
+#ifdef _WIN32
+    _rmdir(LIVE "PARAM.SFO.part");
+#else
+    rmdir(LIVE "PARAM.SFO.part");
+#endif
+    cloud[1].name = "../PARAM.SFO";
+    CHECK(mhfu_saves_take(".", SAVE, cloud, 2, err, sizeof err) == -1 && number(LIVE) == 50, "nor one with a path in it");
+    cloud[1].name = "mhp2ndg.bin";
+    CHECK(mhfu_saves_take(".", SAVE, cloud, 2, err, sizeof err) == -1 && number(LIVE) == 50, "nor one with a file twice");
+
     n = mhfu_saves_list(".", l, MHFU_SAVES_LIST);
     const int back = kept_number(&l[1]);
     CHECK(mhfu_saves_restore(".", &l[1], 1, err, sizeof err) == 0 && number(LIVE) == back, "back, from the running game");
     CHECK(save(99) == -1 && number(LIVE) == back, "which then saves no more");
+    cloud[1].name = "PARAM.SFO";
+    CHECK(mhfu_saves_take(".", SAVE, cloud, 2, err, sizeof err) == -1 && number(LIVE) == back, "and takes none from elsewhere");
     printf(g_bad ? "FAILED: %d\n" : "PASS\n", g_bad);
     return g_bad != 0;
 }

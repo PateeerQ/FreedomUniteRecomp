@@ -27,6 +27,9 @@ int  saves_in(const std::string &profile_root);
 bool game_start(const Config &c, std::string &err);
 bool game_running();
 void game_stop();               // closes the window (so the game reports), then forces it
+bool game_waits_hidden(bool hidden);    // this launcher is out of sight (true) or back; false: not possible here
+bool game_wanted_back();        // hidden: the player started the launcher again
+bool game_show_other();         // at start: one that is hidden was told to come back, so this one ends
 int  game_exit_code();          // of the last run; -1 while running or never run
 
 // The last crash's log (work/launcher/crash-latest.log: the run's log after a

@@ -26,6 +26,13 @@ def mhfuIds = [EU: ['ULES01213', 'ULES-01213', 'Europe', '1910384L', 'Monster Hu
                JP: ['ULJM05500', 'ULJM-05500', 'Japan', '1890112L', 'Monster Hunter Portable 2nd G Recomp'],
                FUC: ['ULJM05500', 'ULJM-05500', 'FUComplete', '1889772L', 'Monster Hunter Freedom Unite Complete Recomp']][mhfuRegion]
 
+// The cloud save's Google client, which is not in the sources: keys/google.txt (gitignored), its id
+// on the first line, its secret on the second. Without the file the app has no cloud save.
+def mhfuGoogleFile = new File((project.findProperty('mhfu.google') ?: new File(rootDir, '../keys/google.txt')).toString())
+def mhfuGoogle = mhfuGoogleFile.isFile() ? mhfuGoogleFile.readLines().collect { it.trim() }.findAll { it } : ['', '']
+if (mhfuGoogleFile.isFile() && (mhfuGoogle.size() < 2 || !mhfuGoogle[0].endsWith('.apps.googleusercontent.com') || !(mhfuGoogle[1] ==~ /[A-Za-z0-9_-]+/)))
+    throw new GradleException('keys/google.txt: the client id (it ends in .apps.googleusercontent.com) belongs on the first line, its secret on the second')
+
 android {
     namespace 'com.pateeerq.mhfu'
     compileSdk 35
@@ -51,6 +58,8 @@ android {
         // FUComplete: the EBOOT is taken from the disc (SetupActivity.ebootFromDisc).
         buildConfigField 'boolean', 'EBOOT_ON_DISC', mhfuFuc ? 'true' : 'false'
         resValue 'string', 'app_name', mhfuAll ? 'Monster Hunter: Freedom Unite Recomp' : mhfuIds[4]
+        buildConfigField 'String', 'GOOGLE_ID', "\"${mhfuGoogle[0]}\""
+        buildConfigField 'String', 'GOOGLE_SECRET', "\"${mhfuGoogle[1]}\""
         buildConfigField 'boolean', 'UNIVERSAL', mhfuAll ? 'true' : 'false'
         externalNativeBuild {
             cmake {

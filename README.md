@@ -190,7 +190,7 @@ The fonts are taken from PPSSPP when it is installed; otherwise put the `.pgf` f
   controller is connected.
 - **Camera**: drag a finger anywhere away from the buttons.
 - **Menu**: swipe in from the left edge, press Back, or tap the menu button: Multiplayer, RetroAchievements, button
-  layout and opacity, resolution, 60 FPS, mods, cheats, save folder, save backups, crash log, updates.
+  layout and opacity, resolution, 60 FPS, mods, cheats, save folder, save backups, cloud save, crash log, updates.
 - **Save folder**: like PPSSPP's memory stick folder. Choose a folder you can see (for example `Documents/MHFU`) and
   your saves survive reinstalling, and saves from a PC can be brought in.
 
@@ -206,6 +206,22 @@ Backups are listed by the date and time of the save. Going back closes the game 
 save you had as a backup too, so you can return to it. They are in `save-backups` in the profile's folder; on Android
 they are inside the app, so uninstalling it removes them. A save is written to a temporary file first and only then
 takes the old one's place, so a game that stops in the middle of saving leaves the old save whole.
+
+### Cloud save
+
+Play on the PC and go on on the phone: the game can keep your save in your own Google Drive and move it by itself
+(Windows and Android, in builds made with a Google client; see [Building from source](#building-from-source)).
+
+- **Sign in once on each device**, with the same Google account: **Cloud save** on the launcher's Play page, or **Cloud
+  save** in the menu's **System** tab on Android. The game shows a code and opens Google's page, which asks for it.
+- **While you play**, each save is sent a few seconds after you make it. On the PC, closing the launcher during play only
+  hides it until the last save is sent. Wait for "Sent to Google Drive" before you change devices.
+- **When the game starts**, a newer save is fetched first. Without an internet connection the game starts with the save it has.
+- **When both devices have new progress**, you are asked which save to keep. The other one becomes a backup.
+
+On the PC the cloud save belongs to one profile, the one that was open when you signed in. The game can only see the
+files it made in your Drive: `save FUC.zip` (or `EU`, `US`, `JP`) in the folder `Freedom Unite saves`. **Sign out** ends
+that access, for all your devices at once, and leaves the save there. What is stored where: [PRIVACY.md](PRIVACY.md).
 
 ### 60 FPS mode (beta)
 
@@ -283,6 +299,16 @@ the first time. The packages to install and the details are in [docs/LINUX.md](d
 
 On Linux itself: `scripts/build-linux.sh [--universal] [--package]`.
 
+### Cloud save
+
+The cloud save needs a Google client of your own; without one the game is built without it. In the
+[Google Cloud console](https://console.cloud.google.com), make a project, enable the **Google Drive API**, set up the
+**Google Auth Platform** (External, scope `.../auth/drive.file`, published: in testing, sign-ins end after 7 days) and
+create a client of the type **TVs and Limited Input devices**. Put its ID on the first line of `keys/google.txt` and its
+secret on the second. The folder is gitignored. Both end up inside the programs, as with any installed app.
+
+`tools/cloud_check.py` runs the launcher's and the phone's side against each other, with a stand-in for Google.
+
 ### Packaging a release
 
 ```powershell
@@ -303,14 +329,15 @@ writes `release\v<version>\`: the Windows zip, the two APKs and the Linux tarbal
 |---|---|
 | `psprecomp/` | the recompiler toolkit, as a git submodule |
 | `launcher/` | the PC launcher (`mhfu_launcher`, Dear ImGui; Windows and Linux) |
-| `android/` | the Android app: `SetupActivity` (game folder), `MhfuActivity` (the game, its dialogs), `RoomPicker`, `SaveSync`, `CheatsDialog`, `CrashLog`, `Updater` |
+| `launcher/cloud.cpp` | the cloud save: signing in, sending, fetching (Windows) |
+| `android/` | the Android app: `SetupActivity` (game folder), `MhfuActivity` (the game, its dialogs), `RoomPicker`, `SaveSync`, `CloudSave`, `CheatsDialog`, `CrashLog`, `Updater` |
 | `host/main.c` | loads the EBOOT, sets up the boot thread, runs, reports |
 | `host/window.c`, `host/window_sdl.c` | the Win32 window; the SDL3 window (Android, Linux) with touch buttons, layout editor and menu |
 | `host/region.h` | per-region game ID and the guest addresses the host reads |
 | `host/hle_mhfu.c` | firmware MHFU needs that psprecomp lacks (UMD, Impose, system params, VTimers) |
 | `host/libfont.c` | sceLibFont: the PSP's PGF fonts, which MHFU draws all its text with |
 | `host/utility.c` | savedata, message dialogs, the on-screen keyboard |
-| `host/savekeep.c` | writing saves safely, their backups and going back to one |
+| `host/savekeep.c`, `host/cloud_jni.c` | writing saves safely, their backups and going back to one; the same for the phone's cloud save |
 | `host/atrac.c`, `host/mpeg.c` | sceAtrac3plus and sceMpeg, decoding with FFmpeg |
 | `host/audio.c`, `host/gamepad.c` | sound output and controllers, through SDL3 |
 | `host/mods.c` | widescreen, cheats, built-in code mods |

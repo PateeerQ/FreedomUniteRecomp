@@ -12,6 +12,7 @@
 // gold-trimmed panels with diamond studs, a quest-board "Depart". The banner
 // and icon are PIC1.PNG and ICON0.PNG from the player's own extracted disc
 // (work/root/disc/PSP_GAME); nothing of the game ships here.
+#include "cloud.h"
 #include "config.h"
 #include "game.h"
 #include "image.h"
@@ -563,6 +564,7 @@ static void backups_popup() {
         char err[300];
         mhfu_saves_when(&list[sel], when, sizeof when);
         failed = mhfu_saves_restore(root.c_str(), &list[sel], 0, err, sizeof err) != 0;
+        if (!failed) cloud::sync(false);            // it is the newest one now: to the cloud save too
         msg = failed ? std::string(err) : std::string("Done: your save is the one from ") + when + ".";
         reload();
         g_recheck = true;
@@ -570,6 +572,156 @@ static void backups_popup() {
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+// ---- the cloud save (cloud.h) ----
+
+// The release and profile in use, unless the last game's save is still on its way.
+static bool cloud_select() {
+    if (game_running() || cloud::pending()) return false;
+    const bool fuc = region_index() == REGION_FUC;              // FUComplete saves as the US game
+    cloud::select({region().tag, fuc ? "ULUS10391" : region().game_id, g_cfg.profile, paths::profile_root(g_cfg.profile)});
+    return true;
+}
+
+static void cloud_text(const cloud::View &v) {
+    if (v.text.empty()) return;
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 520);
+    ImGui::PushStyleColor(ImGuiCol_Text, v.tone == 3 ? C_BAD : v.tone == 2 ? C_WARN : v.tone == 1 ? C_OK : C_DIM);
+    ImGui::TextUnformatted(v.text.c_str());
+    ImGui::PopStyleColor();
+    ImGui::PopTextWrapPos();
+}
+
+// Both sides have something new: which one stays. True once one was picked.
+static bool cloud_choice(const cloud::View &v) {
+    cloud::Choice c = cloud::Choice::None;
+    ImGui::TextUnformatted("Which save do you want to keep?");
+    ImGui::TextColored(C_DIM, "The other one is kept under Save backups, so you can go back to it.");
+    ImGui::Spacing();
+    const std::string here = "This PC\n" + v.here_when, there = "Google Drive" + (v.cloud_device.empty() ? "" : std::string(" (from the ") + (v.cloud_device == "phone" ? "phone)" : "PC)")) + "\n" + v.cloud_when;
+    if (ImGui::Button((here + "##here").c_str(), ImVec2(255, 58))) c = cloud::Choice::Here;
+    ImGui::SameLine();
+    if (ImGui::Button((there + "##there").c_str(), ImVec2(255, 58))) c = cloud::Choice::Cloud;
+    ImGui::Spacing();
+    if (c == cloud::Choice::None) return false;
+    cloud::sync(true, c);
+    return true;
+}
+
+static void cloud_popup() {
+    if (!ImGui::BeginPopupModal("Cloud save", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    const cloud::View v = cloud::view();
+    heading("Your save in Google Drive");
+    ImGui::Dummy(ImVec2(520, 0));
+    if (!v.signed_in && !v.code.empty()) {
+        ImGui::TextUnformatted("1. Open Google's page (the code is copied for you).");
+        ImGui::TextUnformatted("2. Paste this code there and allow access:");
+        ImGui::PushFont(g_big);
+        ImGui::TextColored(C_GOLD, "%s", v.code.c_str());
+        ImGui::PopFont();
+        if (ImGui::Button("Copy the code and open the page")) {
+            ImGui::SetClipboardText(v.code.c_str());
+            if (v.url.rfind("https://", 0) == 0) open_in_shell(v.url);
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(C_DIM, "%s", v.url.c_str());
+        ImGui::Spacing();
+        cloud_text(v);
+        if (ImGui::Button("Cancel")) { cloud::sign_in_cancel(); ImGui::CloseCurrentPopup(); }
+    } else if (!v.signed_in) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 520);
+        ImGui::TextUnformatted("Your save goes to your own Google Drive as you play, and the newest one comes back when you start "
+                               "the game, here or on your phone. Sign in once on each.");
+        ImGui::TextColored(C_DIM, "The game sees only the files it put there itself, nothing else in your Drive.");
+        ImGui::PopTextWrapPos();
+        ImGui::Text("Profile: %s", g_cfg.profile.c_str());
+        ImGui::Spacing();
+        cloud_text(v);
+        ImGui::BeginDisabled(v.busy || !cloud_select());
+        if (ImGui::Button("Sign in with Google")) cloud::sign_in();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+    } else {
+        ImGui::Text("Profile: %s", v.link_profile.c_str());
+        ImGui::BeginDisabled(v.busy || game_running());
+        if (!v.linked) {
+            ImGui::TextColored(C_DIM, "The profile you have open, %s, is not in the cloud.", g_cfg.profile.c_str());
+            ImGui::Spacing();
+            if (ImGui::Button("Use the open profile instead")) cloud::link_here();
+        } else {
+            ImGui::Spacing();
+            cloud_text(v);
+            if (v.ask) cloud_choice(v);
+            if (ImGui::Button("Sync now")) cloud::sync(true);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Sign out")) cloud::sign_out();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+static void depart() {
+    std::string err;
+    config_save(g_cfg);
+    g_dirty = false;
+    if (!game_start(g_cfg, err)) { g_status = err; return; }
+    if (g_cfg.close_on_start) g_quit = true;
+}
+
+// DEPART with a cloud save: the newest save first, but never a long wait.
+static bool g_check_open;                   // opens the window below at the next frame
+static void cloud_before_playing() {
+    static bool asked_google;
+    static uint64_t since;
+    if (g_check_open) {
+        g_check_open = false;
+        asked_google = false;
+        since = SDL_GetTicks();
+        ImGui::OpenPopup("Checking your cloud save");
+    }
+    if (!ImGui::BeginPopupModal("Checking your cloud save", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::Dummy(ImVec2(520, 0));
+    const uint64_t waited = SDL_GetTicks() - since;
+    bool go = false;
+    if (!asked_google && cloud_select()) {
+        if (!cloud::view().linked) go = true;
+        else { cloud::sync(true); asked_google = true; since = SDL_GetTicks(); }
+    }
+    const cloud::View v = cloud::view();
+    if (go) {
+    } else if (!asked_google || v.busy) {
+        cloud_text(v);
+        ImGui::Spacing();
+        const bool skip = ImGui::Button("Play without waiting");
+        if ((skip || (!v.fetching && waited > 12000)) && cloud::cancel()) {
+            go = true;
+            g_status = "Playing with the save on this PC: Google Drive did not answer in time.";
+            if (skip) g_status = "Playing with the save on this PC, without checking Google Drive.";
+        }
+    } else if (v.ask) {
+        cloud_text(v);
+        ImGui::Spacing();
+        if (cloud_choice(v)) since = SDL_GetTicks();
+        if (ImGui::Button("Decide later")) { go = true; g_status = "Playing with the save on this PC. It is not sent until you choose."; }
+        ImGui::SameLine();
+        if (ImGui::Button("Back")) ImGui::CloseCurrentPopup();
+    } else if (v.stop) {
+        cloud_text(v);
+        ImGui::Spacing();
+        if (ImGui::Button("Play with the save on this PC")) go = true;
+        ImGui::SameLine();
+        if (ImGui::Button("Back")) ImGui::CloseCurrentPopup();
+    } else {
+        go = true;
+        g_status = v.tone >= 2 ? v.text : "";
+    }
+    if (go) { ImGui::CloseCurrentPopup(); depart(); }
     ImGui::EndPopup();
 }
 
@@ -601,6 +753,12 @@ static void page_play(float w, float h) {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip(game_running() ? "While playing: the game window's Saves menu." : "Go back to one of your last %d saves.", MHFU_SAVES_KEPT);
     backups_popup();
+    if (cloud::available()) {
+        ImGui::SameLine();
+        if (ImGui::Button("Cloud save")) { cloud_select(); ImGui::OpenPopup("Cloud save"); }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Keep your save in your Google Drive, to go on playing on your phone.");
+        cloud_popup();
+    }
     ImGui::EndChild();
 
     ImGui::SameLine(0, 22);
@@ -676,6 +834,14 @@ static void page_play(float w, float h) {
     else if (game_exit_code() > 0) ImGui::TextColored(C_WARN, "The game ended with code %d: see Log.", game_exit_code());
     else if (!ready_to_play(g_checks)) ImGui::TextColored(C_BAD, "Not ready: see the ready check.");
     else ImGui::TextColored(C_OK, "Ready to depart.");
+    if (cloud::available()) {
+        const cloud::View v = cloud::view();
+        if (v.linked && !v.text.empty() && v.text != g_status) {
+            ImGui::PushFont(g_small);
+            ImGui::TextColored(v.tone == 3 ? C_BAD : v.tone == 2 ? C_WARN : C_DIM, "%s", v.text.c_str());
+            ImGui::PopFont();
+        }
+    }
     ImGui::EndGroup();
     const float bw = 250, sw = 110, bh = 66;
     ImGui::SetCursorPos(ImVec2(pad + total - bw - sw - 22, h - bar + 4));
@@ -685,15 +851,11 @@ static void page_play(float w, float h) {
     ImGui::SameLine(0, 22);
     if (depart_button(running ? "HUNTING" : "DEPART", running ? "the game is running" : "start the game",
                       ImVec2(bw, bh), !running && ready_to_play(g_checks))) {
-        config_save(g_cfg);
-        g_dirty = false;
-        std::string err;
-        if (!game_start(g_cfg, err)) g_status = err;
-        else {
-            g_status.clear();
-            if (g_cfg.close_on_start) g_quit = true;
-        }
+        g_status.clear();
+        if (cloud::available() && cloud::view().signed_in) g_check_open = true;
+        else depart();
     }
+    cloud_before_playing();
 }
 
 // ---- Achievements --------------------------------------------------------------------------
@@ -1462,6 +1624,7 @@ static void page_log(float w, float) {
 
 int main(int, char **) {
     paths::init(SDL_GetBasePath());
+    if (game_show_other()) return 0;                // one is still there, sending a save: it comes back instead
     mhfu_saves_paths_utf8();
     config_load(g_cfg);
     config_choose_region(g_cfg);
@@ -1509,6 +1672,9 @@ int main(int, char **) {
     }
 
     if (g_cfg.check_updates) update_check_start();
+    cloud::init(paths::launcher());
+    cloud_select();
+    if (cloud::view().linked) cloud::sync(false);                   // what could not be sent last time
 
     // MHFU_LAUNCHER_SHOT=file.png (and MHFU_LAUNCHER_PAGE=0-5): save the
     // launcher's own frame after a moment, then quit -- for checking the look.
@@ -1517,7 +1683,8 @@ int main(int, char **) {
     int frames = 0;
 
     uint64_t last_save = SDL_GetTicks();
-    while (!g_quit) {
+    bool hidden = false;
+    for (;;) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             if (g_capture >= 0 && ev.type == SDL_EVENT_KEY_DOWN) {
@@ -1540,6 +1707,29 @@ int main(int, char **) {
             }
             ImGui_ImplSDL3_ProcessEvent(&ev);
             if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) g_quit = true;
+        }
+        // The cloud save goes on while the game runs. Closed meanwhile, the launcher is only
+        // hidden until the last save was sent.
+        const bool playing = game_running();
+        cloud::tick(playing);
+        if (g_quit || hidden) {
+            const bool wait = cloud::view().linked && (playing || cloud::pending());
+            if (hidden && game_wanted_back()) {
+                hidden = g_quit = false;
+                game_waits_hidden(false);
+                SDL_ShowWindow(g_window);
+                SDL_RaiseWindow(g_window);
+            } else if (!wait) break;
+            else {
+                if (!hidden) {
+                    if (g_dirty) { config_save(g_cfg); g_dirty = false; }
+                    if (!game_waits_hidden(true)) break;
+                    SDL_HideWindow(g_window);
+                    hidden = true;
+                }
+                SDL_Delay(100);
+                continue;
+            }
         }
         if (SDL_GetWindowFlags(g_window) & SDL_WINDOW_MINIMIZED) { SDL_Delay(50); continue; }
         // In the background (the game in front): about 10 frames a second is plenty.
