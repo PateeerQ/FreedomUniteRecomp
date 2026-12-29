@@ -7,6 +7,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -22,7 +23,8 @@ int saves_in(const std::string &root) {
     int n = 0;
     std::error_code e;
     for (auto &d : fs::directory_iterator(P(root) / "ms" / "PSP" / "SAVEDATA", e))
-        if (d.is_directory() && d.path().filename().u8string().rfind(region().game_id, 0) == 0) n++;
+        if (d.is_directory() && (d.path().filename().u8string().rfind(region().game_id, 0) == 0 ||
+                                 (region_index() == REGION_FUC && d.path().filename().u8string().rfind("ULUS10391", 0) == 0))) n++;   // FUComplete saves as the US game
     return n;
 }
 
@@ -85,8 +87,11 @@ std::vector<Check> ready_check(const Config &c, const std::string &gpu) {
 
     const std::string root = paths::profile_root(c.profile);
     const int saves = saves_in(root);
+    fs::path at = P(root) / "ms" / "PSP" / "SAVEDATA";
+    const fs::path inside = at.lexically_relative(P(paths::exe_dir()));      // short, so that the buttons below stay in view
+    if (!inside.empty() && *inside.begin() != "..") at = inside;
     out.push_back({true, false, "Saves",
-                   saves ? "found in " + (P(root) / "ms" / "PSP" / "SAVEDATA").u8string()
+                   saves ? "found in " + at.generic_u8string()
                          : "none yet in profile \"" + c.profile + "\": the game starts fresh"});
 
     if (!gpu.empty()) out.push_back({true, false, "Graphics card", gpu});
@@ -247,6 +252,10 @@ bool game_start(const Config &c, std::string &err) {
                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (out == INVALID_HANDLE_VALUE) { err = "cannot write " + log; return false; }
 
+    // There as long as this game runs, which inherits it, whatever becomes of the launcher:
+    // no launcher fetches a cloud save meanwhile (cloud.cpp).
+    HANDLE playing = CreateMutexW(&sa, FALSE, L"Local\\mhfu-playing");
+
     STARTUPINFOW si{};
     si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES;
@@ -258,6 +267,7 @@ bool game_start(const Config &c, std::string &err) {
     const BOOL ok = CreateProcessW(NULL, cmd.data(), NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
                                    block.data(), dir.c_str(), &si, &pi);
     CloseHandle(out);
+    if (playing) CloseHandle(playing);
     if (!ok) { err = "could not start " + P(paths::host_exe()).filename().u8string() + " (error " + std::to_string(GetLastError()) + ")"; return false; }
     CloseHandle(pi.hThread);
     {
@@ -290,6 +300,29 @@ bool game_start(const Config &c, std::string &err) {
 bool game_running() {
     std::lock_guard<std::mutex> l(g_lock);
     return g_proc != NULL;
+}
+
+// A launcher that waits, hidden, for the last save to be sent (main.cpp) answers to an
+// event named after its folder.
+static HANDLE g_back;
+static std::wstring back_name() {
+    std::wstring d = W(paths::exe_dir());
+    CharLowerW(d.data());
+    return L"Local\\mhfu-launcher-" + std::to_wstring(std::hash<std::wstring>{}(d));
+}
+bool game_waits_hidden(bool hidden) {
+    if (g_back) { CloseHandle(g_back); g_back = NULL; }
+    if (hidden) g_back = CreateEventW(NULL, FALSE, FALSE, back_name().c_str());
+    return !hidden || g_back != NULL;
+}
+bool game_wanted_back() { return g_back && WaitForSingleObject(g_back, 0) == WAIT_OBJECT_0; }
+bool game_show_other() {
+    HANDLE e = OpenEventW(EVENT_MODIFY_STATE, FALSE, back_name().c_str());
+    if (!e) return false;
+    AllowSetForegroundWindow(ASFW_ANY);
+    const bool ok = SetEvent(e);
+    CloseHandle(e);
+    return ok;
 }
 
 int game_exit_code() {
@@ -460,6 +493,10 @@ bool game_start(const Config &c, std::string &err) {
     }).detach();
     return true;
 }
+
+bool game_waits_hidden(bool hidden) { return !hidden; }
+bool game_wanted_back() { return false; }
+bool game_show_other() { return false; }
 
 bool game_running() {
     std::lock_guard<std::mutex> l(g_lock);

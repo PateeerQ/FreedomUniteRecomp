@@ -114,6 +114,13 @@ endif()
 add_executable(mhfu_netcheck tools/mhfu_netcheck.c)
 target_link_libraries(mhfu_netcheck PRIVATE mhfu_net)
 set_target_properties(mhfu_netcheck PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+# Backups of the saves (host/savekeep.c), checked without the game.
+add_executable(mhfu_savecheck tools/mhfu_savecheck.c host/savekeep.c)
+target_include_directories(mhfu_savecheck PRIVATE host)
+set_target_properties(mhfu_savecheck PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+if(MSVC)
+    target_compile_definitions(mhfu_savecheck PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 # The internet relay is private (server/, gitignored): built only where it is.
 if(EXISTS "${CMAKE_SOURCE_DIR}/server/mhfu_hub.c")
     add_executable(mhfu_hub server/mhfu_hub.c)
@@ -216,7 +223,7 @@ endif()
 
 # What every host shares, made once.
 set(MHFU_HOST_SOURCES host/main.c host/achievements.c host/chat.c host/hle_mhfu.c host/input.c host/keys.c
-    host/stats.c host/libfont.c host/utility.c host/adhoc.c host/lobby.c host/mods.c host/audio.c host/atrac.c
+    host/stats.c host/libfont.c host/utility.c host/savekeep.c host/adhoc.c host/lobby.c host/mods.c host/audio.c host/atrac.c
     host/mpeg.c host/prof.c host/chnnlsv.c host/perfhint.c host/curl_dl.c host/options.c)
 set(MHFU_HOST_DEPS_READY OFF)
 
@@ -325,7 +332,7 @@ function(mhfu_add_host target gen_dir ovl_dir)
         # Android has some C++ (its HID code): linked with the C++ driver, so the
         # static libc++ (ANDROID_STL=c++_static) comes in. CXX is enabled at the top:
         # enabled in here, its link rule was empty ("cd . && cd .") and no .so came out.
-        add_library(${target} SHARED ${MHFU_HOST_SOURCES} host/android.c ${gen_sources})
+        add_library(${target} SHARED ${MHFU_HOST_SOURCES} host/android.c host/cloud_jni.c ${gen_sources})
         set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)
         target_link_libraries(${target} PRIVATE android log EGL GLESv3 OpenSLES)
     else()

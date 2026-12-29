@@ -42,6 +42,9 @@ public class MhfuActivity extends SDLActivity {
     private static boolean checked;     // once per process: the quiet update check at start
     private WifiManager.MulticastLock multicast;
     private static final int PICK_SAVES = 31, PICK_TEXTURES = 32;
+    /** The game is there, maybe in the background: no save may be fetched under it (CloudDialogs). */
+    static volatile boolean alive;
+    private CloudDialogs.Sender cloud;
     /** What the game writes to its memory stick, to the save folder (SaveSync): every few seconds. */
     private android.os.HandlerThread savesThread;
     private android.os.Handler saves;
@@ -53,6 +56,9 @@ public class MhfuActivity extends SDLActivity {
     };
 
     // host/android.c
+    static native String[] savesList();
+    static native String savesGoBack(String save, String id);
+    static native boolean savesPutAside();
     static native String lobbyCreate(String passcode, boolean internet);
     static native boolean lobbyHasRelay();
     static native String lobbyJoin(String code, String passcode);
@@ -86,7 +92,9 @@ public class MhfuActivity extends SDLActivity {
         String user = ra().getString("user", ""), token = ra().getString("token", "");
         try {
             if (!user.isEmpty() && !token.isEmpty()) { Os.setenv("MHFU_RA_USER", user, true); Os.setenv("MHFU_RA_TOKEN", token, true); }
+            if (CloudDialogs.ON) Os.setenv("MHFU_CLOUD", "1", true);        // the menu shows "Cloud save"
         } catch (Exception ignored) { }
+        alive = true;
         super.onCreate(saved);
         // Rooms on the LAN are found by UDP broadcast, which Wi-Fi drops without this.
         try {
@@ -100,6 +108,13 @@ public class MhfuActivity extends SDLActivity {
         savesThread.start();
         saves = new android.os.Handler(savesThread.getLooper());
         saves.postDelayed(pushSaves, 4000);
+        if (CloudDialogs.ON) cloud = new CloudDialogs.Sender(this);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (cloud != null) cloud.resumed();
     }
 
     @Override
@@ -159,8 +174,10 @@ public class MhfuActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         if (saves != null) { SaveSync.push(this); saves.removeCallbacksAndMessages(null); savesThread.quitSafely(); }
+        if (cloud != null) cloud.end();
         if (multicast != null && multicast.isHeld()) multicast.release();
         super.onDestroy();
+        alive = false;
     }
 
     @Override
@@ -343,15 +360,59 @@ public class MhfuActivity extends SDLActivity {
         }, 200);
     }
 
+    /** "Cloud save": signing in to Google Drive, and how the last sync went. */
+    public void openCloudSave() { runOnUiThread(() -> CloudDialogs.open(this, this::restart)); }
+
+    /** "Save backups": the saves before the one there is now, to go back to. */
+    public void openSaveBackups() {
+        runOnUiThread(() -> {
+            String[] s = savesList();
+            int n = s == null ? 0 : (s.length - 1) / 3;
+            if (n == 0) {
+                dialog("Save backups")
+                        .setMessage("There are no backups yet. Each time you save, the save before it is kept, up to 6.")
+                        .setPositiveButton("OK", null).show();
+                return;
+            }
+            String[] when = new String[n];
+            for (int i = 0; i < n; i++) when[i] = s[3 + 3 * i];
+            dialog(s[0].isEmpty() ? "Go back to a save" : "Go back to a save (now: " + s[0] + ")")
+                    .setItems(when, (d, i) -> goBack(s[1 + 3 * i], s[2 + 3 * i], when[i]))
+                    .setNegativeButton("Cancel", null)
+                    .show();
+        });
+    }
+
+    private void goBack(String save, String id, String when) {
+        dialog("Go back to " + when + "?")
+                .setMessage("The save you have now is kept as a backup, so you can return to it the same way.\n\n"
+                        + "The game starts again, and what you have not saved is lost.")
+                .setPositiveButton("Go back", (d, w) -> new Thread(() -> {
+                    String err = savesGoBack(save, id);
+                    runOnUiThread(() -> {
+                        if (err != null) { dialog("Go back to a save").setMessage(err).setPositiveButton("OK", null).show(); return; }
+                        toast("Back to " + when + ". Starting again...");
+                        restart();
+                    });
+                }).start())
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     /** "Load from folder": the folder's saves over the app's, then the game again, to read them. */
     private void loadSavesFromFolder() {
         dialog("Load from folder")
                 .setMessage("The saves in " + SaveSync.describe(this) + " replace the ones in the app, and the game "
-                        + "starts again to read them.\n\nWhat you have not saved in the game now is lost, and the app's "
-                        + "own saves are overwritten by the folder's.")
+                        + "starts again to read them.\n\nWhat you have not saved in the game now is lost. The app's own "
+                        + "save is kept under Save backups.")
                 .setPositiveButton("Load and restart", (d, w) -> {
                     if (saves != null) saves.removeCallbacksAndMessages(null);   // no push over what is loaded
                     new Thread(() -> {
+                        if (!savesPutAside()) {
+                            if (saves != null) saves.postDelayed(pushSaves, 4000);     // carry on as before
+                            runOnUiThread(() -> toast("The app's save could not be backed up, so nothing was loaded."));
+                            return;
+                        }
                         int n = SaveSync.pullAll(this);
                         runOnUiThread(() -> {
                             if (n < 0) { toast("The save folder could not be read."); return; }
