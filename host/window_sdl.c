@@ -2225,7 +2225,7 @@ static void draw_editor(canvas *c, float s) {
 
 enum { M_NET, M_NET_CREATE, M_NET_JOIN, M_NET_LEAVE, M_ACH, M_VPAD, M_STYLE, M_PAD, M_EDIT, M_OPACITY, M_SKILLS, M_FPS, M_RES, M_SMOOTH, M_GETHREAD, M_WIDE, M_CHEATS, M_TEXPACK, M_TEXSTYLE, M_TEXINSTALL, M_MOD0, M_MOD1, M_MOD2, M_SAVES, M_FILES, M_CRASH, M_UPDATE, M_ABOUT, M_EXIT,
        M_NET_FIND, M_ROOM0, M_ROOM_END = M_ROOM0 + 8, M_NET_WHERE, M_VOLUME, M_MSENS, M_MLOOK, M_COMBO, M_VIBE, M_SWIPE,
-       M_HUDC, M_UPSCALE };
+       M_HUDC, M_UPSCALE, M_BACKUPS };
 enum { K_TOGGLE, K_CYCLE, K_STEP, K_ACTION };
 static SDL_AtomicInt g_net_busy;        /* a desktop room action is under way */
 typedef struct { int id, kind, restart; const char *text, *help; } menu_item;
@@ -2308,6 +2308,7 @@ static const menu_item k_tab_mods[] = {
 static const menu_item k_tab_system[] = {
 #ifdef __ANDROID__
     { M_SAVES, K_ACTION, 0, "Save folder", "A folder of your own that your saves are kept in step with, so they outlive the app." },
+    { M_BACKUPS, K_ACTION, 0, "Save backups", "The last 6 saves before the one you have now. Go back to one if something went wrong; the save you have now is kept too." },
     { M_FILES, K_ACTION, 0, "Change game files", "Pick another folder with the game's disc and EBOOT. The game restarts; your saves are kept." },
     { M_CRASH, K_ACTION, 0, "Copy crash log", "Copies the last crash's log, to paste into a bug report." },
     { M_UPDATE, K_ACTION, 0, "Check for updates", "Looks for a newer release on GitHub and installs it." },
@@ -2511,6 +2512,7 @@ static const char *menu_value(int id) {
         return v;
     }
     case M_SAVES: return "Choose folder";
+    case M_BACKUPS: return "Go back";
     case M_FILES: return "Pick folder";
     case M_CRASH: return "Copy";
     case M_UPDATE: return "Check now";
@@ -3249,6 +3251,7 @@ static void menu_act(const menu_item *it, int dir) {
     case M_FILES: menu_set(0); android_call("changeGameFiles"); break;
     case M_CRASH: menu_set(0); android_call("copyCrashLog"); break;
     case M_SAVES: menu_set(0); android_call("chooseSaveFolder"); break;
+    case M_BACKUPS: menu_set(0); android_call("openSaveBackups"); break;
 #endif
     case M_EXIT: {
         SDL_Event e;

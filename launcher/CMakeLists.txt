@@ -18,6 +18,7 @@ FetchContent_MakeAvailable(json)
 
 add_executable(mhfu_launcher WIN32
     main.cpp config.cpp game.cpp http.cpp keys.cpp mods.cpp online.cpp image.cpp regions.cpp
+    ${CMAKE_SOURCE_DIR}/host/savekeep.c
     ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/imgui_demo.cpp
@@ -26,7 +27,7 @@ add_executable(mhfu_launcher WIN32
     ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp)
 # MHFU_GEN_DIR: setup.ps1's mhfu_region_gen.h there makes it the USA launcher.
 target_include_directories(mhfu_launcher PRIVATE "${MHFU_GEN_DIR}"
-    ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imgui_SOURCE_DIR}/misc/cpp)
+    ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imgui_SOURCE_DIR}/misc/cpp ${CMAKE_SOURCE_DIR}/host)
 target_link_libraries(mhfu_launcher PRIVATE SDL3::SDL3-static nlohmann_json::nlohmann_json)
 if(UNIX AND NOT APPLE)
     # Linux / Steam Deck: HTTP through the system's libcurl (opened at run time),

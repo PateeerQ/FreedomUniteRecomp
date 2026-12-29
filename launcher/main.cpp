@@ -18,6 +18,7 @@
 #include "keys.h"
 #include "mods.h"
 #include "online.h"
+#include "savekeep.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -523,6 +524,55 @@ static void profile_row(float width, float lw) {
     }
 }
 
+// "Save backups": back to one of the saves the game put aside (host/savekeep.h). Only while
+// the game is not running: it has its save in memory and would write it over.
+static void backups_popup() {
+    static mhfu_save_backup list[MHFU_SAVES_LIST];
+    static int n, sel;
+    static std::string msg, root;
+    static bool failed;
+    auto reload = [&] {
+        root = paths::profile_root(g_cfg.profile);
+        n = mhfu_saves_list(root.c_str(), list, MHFU_SAVES_LIST);
+        sel = -1;
+    };
+    if (!ImGui::BeginPopupModal("Save backups", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (ImGui::IsWindowAppearing()) { reload(); msg.clear(); failed = false; }
+    heading("Go back to a save");
+    ImGui::Text("Profile: %s", g_cfg.profile.c_str());
+    char when[64];
+    mhfu_save_backup now;
+    if (n && mhfu_saves_current(root.c_str(), list[0].save, &now)) {
+        mhfu_saves_when(&now, when, sizeof when);
+        ImGui::Text("Your save now: %s", when);
+    }
+    ImGui::Spacing();
+    if (!n) ImGui::TextColored(C_DIM, "No backups yet. Each time you save in the game, the save before it is kept, up to %d.", MHFU_SAVES_KEPT);
+    bool several = false;
+    for (int i = 1; i < n; i++) several |= strcmp(list[i].save, list[0].save) != 0;
+    for (int i = 0; i < n; i++) {
+        mhfu_saves_when(&list[i], when, sizeof when);
+        const std::string label = std::string(when) + (several ? std::string("  (") + list[i].save + ")" : "") + "##" + list[i].save + list[i].id;
+        if (ImGui::RadioButton(label.c_str(), sel == i)) { sel = i; msg.clear(); }
+    }
+    ImGui::Spacing();
+    if (n) ImGui::TextColored(C_DIM, "The save you have now is kept as a backup too, so you can return to it.");
+    if (!msg.empty()) ImGui::TextColored(failed ? C_BAD : C_OK, "%s", msg.c_str());
+    ImGui::BeginDisabled(sel < 0 || game_running());
+    if (ImGui::Button("Go back to it")) {
+        char err[300];
+        mhfu_saves_when(&list[sel], when, sizeof when);
+        failed = mhfu_saves_restore(root.c_str(), &list[sel], 0, err, sizeof err) != 0;
+        msg = failed ? std::string(err) : std::string("Done: your save is the one from ") + when + ".";
+        reload();
+        g_recheck = true;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 static void page_play(float w, float h) {
     banner(w);
     const float pad = 30, bar = 96;
@@ -544,6 +594,13 @@ static void page_play(float w, float h) {
     }
     ImGui::Spacing();
     if (ImGui::Button("Check again")) g_recheck = true;
+    ImGui::SameLine();
+    ImGui::BeginDisabled(game_running());
+    if (ImGui::Button("Save backups")) ImGui::OpenPopup("Save backups");
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip(game_running() ? "While playing: the game window's Saves menu." : "Go back to one of your last %d saves.", MHFU_SAVES_KEPT);
+    backups_popup();
     ImGui::EndChild();
 
     ImGui::SameLine(0, 22);
@@ -1405,6 +1462,7 @@ static void page_log(float w, float) {
 
 int main(int, char **) {
     paths::init(SDL_GetBasePath());
+    mhfu_saves_paths_utf8();
     config_load(g_cfg);
     config_choose_region(g_cfg);
     g_ra_user_in = g_cfg.ra_user;

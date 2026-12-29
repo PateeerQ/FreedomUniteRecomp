@@ -11,7 +11,8 @@
  * encrypts savedata in the firmware, and the firmware is us (PPSSPP reads
  * plain saves too). A save from a real PSP or PPSSPP (encrypted) is decrypted
  * when it loads (chnnlsv.c, over libkirk); one that will not decrypt is set
- * aside whole.
+ * aside whole. Before a save is replaced or deleted it is put aside as a backup,
+ * and its files are written whole or not at all (savekeep.c).
  *
  * Every dialog follows the same status sequence the games poll for:
  * InitStart -> INITIALIZE -> RUNNING -> FINISHED, ShutdownStart -> SHUTDOWN
@@ -43,6 +44,7 @@
 #define mkdir_one(p) mkdir((p), 0777)
 #endif
 
+#include "savekeep.h"
 #include "utility.h"
 #include "window.h"
 #include "chnnlsv.h"
@@ -82,6 +84,8 @@ static const char *const k_mode_name[] = {
 };
 
 static char g_ms[600];          /* <root>/ms */
+static char g_ms_root[600] = "."; /* <root> */
+static char g_save_name[48];    /* the save last read or written: its folder's name */
 
 typedef struct { int status; uint32_t param; } dialog;
 static dialog g_save, g_msg, g_osk;
@@ -129,12 +133,25 @@ static long file_size(const char *path) {
 }
 
 static int write_file(const char *path, uint32_t buf, uint32_t size) {
-    FILE *f = fopen(path, "wb");
-    if (!f) return -1;
     const void *p = size ? psp_mem_ptr(buf, size) : NULL;
-    int ok = !size || (p && fwrite(p, 1, size, f) == size);
+    return size && !p ? -1 : mhfu_file_put(path, p, size);
+}
+
+/* The file already holds exactly this. */
+static int file_is(const char *path, uint32_t buf, uint32_t size) {
+    const uint8_t *p = size ? (const uint8_t *)psp_mem_ptr(buf, size) : NULL;
+    FILE *f = p && file_size(path) == (long)size ? fopen(path, "rb") : NULL;
+    if (!f) return 0;
+    char x[4096];
+    uint32_t at = 0;
+    for (size_t n; at < size && (n = fread(x, 1, sizeof x, f)) > 0 && n <= size - at && !memcmp(x, p + at, n);) at += (uint32_t)n;
     fclose(f);
-    return ok ? 0 : -1;
+    return at == size;
+}
+
+static const char *last_part(const char *dir) {
+    const char *s = strrchr(dir, '/');
+    return s ? s + 1 : dir;
 }
 
 /* Reads up to `cap` bytes into guest memory; the file's size, or -1. */
@@ -246,8 +263,7 @@ static void write_sfo(const char *path, uint32_t p, const char *dirname) {
     memcpy(buf + 8, &keys, 4);
     memcpy(buf + 12, &data, 4);
     memcpy(buf + 16, &cnt, 4);
-    FILE *f = fopen(path, "wb");
-    if (f) { fwrite(buf, 1, data + doff, f); fclose(f); }
+    if (mhfu_file_put(path, buf, data + doff) != 0) printf("savedata: %s was not written\n", path);
 }
 
 /* ---- savedata ---------------------------------------------------------------- */
@@ -474,6 +490,7 @@ static uint32_t sd_load(uint32_t p, int list_mode) {
     put_str(p + P_SAVE, name, 20);
     save_dir(p, name, dir, sizeof dir);
     if (!dir_exists(dir)) return SD_ERR_LOAD_NO_DATA;
+    snprintf(g_save_name, sizeof g_save_name, "%s", last_part(dir));
     guest_str(p + P_FILE, file, sizeof file);
     const int crypt = sfo_crypt_mode(dir);
     if (crypt && file[0]) {
@@ -495,7 +512,7 @@ static uint32_t sd_load(uint32_t p, int list_mode) {
     return 0;
 }
 
-static uint32_t sd_save(uint32_t p, int list_mode) {
+static uint32_t save_files(uint32_t p, int list_mode) {
     char name[21], dir[800], file[14], path[900], game[14];
     if (list_mode) pick_save(p, 0, name, sizeof name);
     else guest_str(p + P_SAVE, name, sizeof name);
@@ -503,11 +520,26 @@ static uint32_t sd_save(uint32_t p, int list_mode) {
     save_dir(p, name, dir, sizeof dir);
     mkdirs(dir);
     if (!dir_exists(dir)) return SD_ERR_SAVE_ACCESS;
+    snprintf(g_save_name, sizeof g_save_name, "%s", last_part(dir));
     guest_str(p + P_FILE, file, sizeof file);
     if (file[0]) {
+        const uint32_t buf = psp_read32(p + P_DATABUF), size = psp_read32(p + P_DATASIZE);
         snprintf(path, sizeof path, "%s/%s", dir, file);
-        if (write_file(path, psp_read32(p + P_DATABUF), psp_read32(p + P_DATASIZE)) != 0)
+        /* The one it replaces, first. Without a backup the game still saves. */
+        if (!file_is(path, buf, size)) {
+            const int r = mhfu_saves_backup(g_ms_root, g_save_name);
+            if (r > 0) printf("savedata: the save before this one is kept as a backup\n");
+            else if (r < 0) {
+                printf("savedata: no backup could be made\n");
+                mhfu_window_notify("SAVE DATA", "No backup was made", "The game saved, but the save before it could not be kept. "
+                                   "Is the disk full?", NULL);
+            }
+        }
+        if (write_file(path, buf, size) != 0) {
+            printf("savedata: %s could not be written; it is as it was\n", path);
+            mhfu_window_notify("SAVE DATA", "Not saved", "The save could not be written. The one before it is still there.", NULL);
             return SD_ERR_SAVE_ACCESS;
+        }
     }
     static const struct { uint32_t off; const char *name; } k_extra[] = {
         { P_ICON0, "ICON0.PNG" }, { P_ICON1, "ICON1.PMF" }, { P_PIC1, "PIC1.PNG" }, { P_SND0, "SND0.AT3" },
@@ -527,6 +559,16 @@ static uint32_t sd_save(uint32_t p, int list_mode) {
     return 0;
 }
 
+static uint32_t sd_save(uint32_t p, int list_mode) {
+    if (!mhfu_saves_begin()) {               /* gone back to another save: this one's time is over */
+        printf("savedata: not saved, the game is closing to go back to another save\n");
+        return SD_ERR_SAVE_ACCESS;
+    }
+    const uint32_t r = save_files(p, list_mode);
+    mhfu_saves_end();
+    return r;
+}
+
 struct del_ctx { char dir[800]; };
 static void del_one(const char *name, void *ctx) {
     char p[1100];
@@ -541,12 +583,15 @@ static uint32_t sd_delete(uint32_t p, int list_mode) {
     struct del_ctx c;
     save_dir(p, name, c.dir, sizeof c.dir);
     if (!dir_exists(c.dir)) return SD_ERR_DELETE_NO_DATA;
+    if (!mhfu_saves_begin()) return SD_ERR_DELETE_NO_DATA;
+    mhfu_saves_backup(g_ms_root, last_part(c.dir));
     each_entry(c.dir, 0, del_one, &c);
 #ifdef _WIN32
     _rmdir(c.dir);
 #else
     rmdir(c.dir);
 #endif
+    mhfu_saves_end();
     printf("savedata: deleted %s\n", c.dir);
     return 0;
 }
@@ -915,8 +960,15 @@ void mhfu_utility_set_osk_text(const char *text) {
     if (text && *text) { snprintf(g_osk_text, sizeof g_osk_text, "%s", text); g_osk_fixed = 1; }
 }
 
+const char *mhfu_utility_save_root(void) { return g_ms_root; }
+const char *mhfu_utility_save_name(void) { return g_save_name; }
+
 void mhfu_utility_register(const char *ms_dir) {
     snprintf(g_ms, sizeof g_ms, "%s", ms_dir ? ms_dir : "ms");
+    snprintf(g_ms_root, sizeof g_ms_root, "%s", g_ms);
+    char *ms = strrchr(g_ms_root, '/');
+    if (ms) *ms = 0;
+    else snprintf(g_ms_root, sizeof g_ms_root, ".");
     memset(&g_save, 0, sizeof g_save);
     memset(&g_msg, 0, sizeof g_msg);
     memset(&g_osk, 0, sizeof g_osk);

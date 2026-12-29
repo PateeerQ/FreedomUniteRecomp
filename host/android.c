@@ -10,6 +10,8 @@
 
 #include "achievements.h"
 #include "lobby.h"
+#include "savekeep.h"
+#include "utility.h"
 #include "window.h"
 
 #define FN(name) JNICALL Java_com_pateeerq_mhfu_MhfuActivity_##name
@@ -19,6 +21,48 @@ static void str(JNIEnv *env, jstring s, char *out, size_t cap) {
     if (!s) return;
     const char *c = (*env)->GetStringUTFChars(env, s, NULL);
     if (c) { snprintf(out, cap, "%s", c); (*env)->ReleaseStringUTFChars(env, s, c); }
+}
+
+/* The backups, newest first: three strings each (the save, the backup's id, when it was
+ * saved); before them, when the save there is now was saved ("" if there is none). */
+JNIEXPORT jobjectArray FN(savesList)(JNIEnv *env, jclass cls) {
+    (void)cls;
+    static mhfu_save_backup b[MHFU_SAVES_LIST];
+    const int n = mhfu_saves_list(mhfu_utility_save_root(), b, MHFU_SAVES_LIST);
+    char when[64] = "";
+    mhfu_save_backup now;
+    if (mhfu_saves_current(mhfu_utility_save_root(), mhfu_utility_save_name(), &now)) mhfu_saves_when(&now, when, sizeof when);
+    jclass s = (*env)->FindClass(env, "java/lang/String");
+    jobjectArray out = s ? (*env)->NewObjectArray(env, 1 + 3 * n, s, NULL) : NULL;
+    if (!out) return NULL;
+    for (int i = 0; i < 1 + 3 * n; i++) {
+        const mhfu_save_backup *x = i ? &b[(i - 1) / 3] : NULL;
+        if (x && (i - 1) % 3 == 2) mhfu_saves_when(x, when, sizeof when);
+        jstring t = (*env)->NewStringUTF(env, !x || (i - 1) % 3 == 2 ? when : (i - 1) % 3 ? x->id : x->save);
+        (*env)->SetObjectArrayElement(env, out, i, t);
+        (*env)->DeleteLocalRef(env, t);
+    }
+    return out;
+}
+
+/* Back to one; the game must end then. null when it worked, else the message. */
+JNIEXPORT jstring FN(savesGoBack)(JNIEnv *env, jclass cls, jstring save, jstring id) {
+    (void)cls;
+    mhfu_save_backup b;
+    char err[300];
+    memset(&b, 0, sizeof b);
+    str(env, save, b.save, sizeof b.save);
+    str(env, id, b.id, sizeof b.id);
+    return mhfu_saves_restore(mhfu_utility_save_root(), &b, 1, err, sizeof err) == 0 ? NULL : (*env)->NewStringUTF(env, err);
+}
+
+/* The save there is now put aside, before the save folder's takes its place. */
+JNIEXPORT jboolean FN(savesPutAside)(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    if (!mhfu_saves_begin()) return JNI_FALSE;
+    const int r = mhfu_utility_save_name()[0] ? mhfu_saves_backup(mhfu_utility_save_root(), mhfu_utility_save_name()) : 0;
+    mhfu_saves_end();
+    return r >= 0;
 }
 
 /* null when it worked, else the message for the player. */

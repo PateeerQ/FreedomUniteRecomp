@@ -106,7 +106,7 @@ The 32-bit Android build is new (v0.5.0): checked on a Poco X3 Pro, not yet on a
 | Audio | ![85%](https://img.shields.io/badge/85%25-brightgreen?style=flat-square) | sound effects, music (ATRAC3/3+ via FFmpeg), movie sound; small gaps while loading |
 | Movies | ![90%](https://img.shields.io/badge/90%25-brightgreen?style=flat-square) | H.264 + ATRAC3+ via FFmpeg, own PSMF demuxer |
 | Input | ![90%](https://img.shields.io/badge/90%25-brightgreen?style=flat-square) | keyboard, mouse camera, controllers, touch buttons with a layout editor, swipe camera, weapon buttons |
-| Save data | ![88%](https://img.shields.io/badge/88%25-brightgreen?style=flat-square) | save and load; saves from a PSP or PPSSPP (encrypted) load too; on Android a save folder of your choice, kept in sync |
+| Save data | ![88%](https://img.shields.io/badge/88%25-brightgreen?style=flat-square) | save and load; saves from a PSP or PPSSPP (encrypted) load too; the last 6 saves are kept as backups to go back to; on Android a save folder of your choice, kept in sync |
 | Multiplayer (ad hoc over rooms) | ![88%](https://img.shields.io/badge/88%25-brightgreen?style=flat-square) | LAN and internet rooms, passcodes, chat, ping, 60 fps rooms, every release in one room with its name shown; Gathering Hall and quests together; movement in the hall lags |
 | Mods | ![80%](https://img.shields.io/badge/80%25-brightgreen?style=flat-square) | widescreen, CWCheat cheats, three built-in code mods in every release |
 | Texture packs | ![70%](https://img.shields.io/badge/70%25-yellow?style=flat-square) | PPSSPP packs (quick/xxh32/xxh64 hashes, PNG, KTX2 as ASTC/BC7), styles from ADDONS; tested on PC, not yet on a phone |
@@ -190,9 +190,22 @@ The fonts are taken from PPSSPP when it is installed; otherwise put the `.pgf` f
   controller is connected.
 - **Camera**: drag a finger anywhere away from the buttons.
 - **Menu**: swipe in from the left edge, press Back, or tap the menu button: Multiplayer, RetroAchievements, button
-  layout and opacity, resolution, 60 FPS, mods, cheats, save folder, crash log, updates.
+  layout and opacity, resolution, 60 FPS, mods, cheats, save folder, save backups, crash log, updates.
 - **Save folder**: like PPSSPP's memory stick folder. Choose a folder you can see (for example `Documents/MHFU`) and
   your saves survive reinstalling, and saves from a PC can be brought in.
+
+### Save backups
+
+Each time the game saves, the save it replaces is kept as a backup, and the last 6 are there to go back to:
+
+- **Windows**: the game window's **Saves** menu, or **Save backups** on the launcher's Play page while the game is closed.
+- **Linux**: **Save backups** on the launcher's Play page.
+- **Android**: the menu's **System** tab, **Save backups**.
+
+Backups are listed by the date and time of the save. Going back closes the game (on Android it restarts) and keeps the
+save you had as a backup too, so you can return to it. They are in `save-backups` in the profile's folder; on Android
+they are inside the app, so uninstalling it removes them. A save is written to a temporary file first and only then
+takes the old one's place, so a game that stops in the middle of saving leaves the old save whole.
 
 ### 60 FPS mode (beta)
 
@@ -297,6 +310,7 @@ writes `release\v<version>\`: the Windows zip, the two APKs and the Linux tarbal
 | `host/hle_mhfu.c` | firmware MHFU needs that psprecomp lacks (UMD, Impose, system params, VTimers) |
 | `host/libfont.c` | sceLibFont: the PSP's PGF fonts, which MHFU draws all its text with |
 | `host/utility.c` | savedata, message dialogs, the on-screen keyboard |
+| `host/savekeep.c` | writing saves safely, their backups and going back to one |
 | `host/atrac.c`, `host/mpeg.c` | sceAtrac3plus and sceMpeg, decoding with FFmpeg |
 | `host/audio.c`, `host/gamepad.c` | sound output and controllers, through SDL3 |
 | `host/mods.c` | widescreen, cheats, built-in code mods |
@@ -311,6 +325,7 @@ writes `release\v<version>\`: the Windows zip, the two APKs and the Linux tarbal
 | `tools/fps60_patch.py`, `tools/mods_patch.py` | build 60 FPS and the mods into the recompiled C |
 | `tools/region_seeds.py` | makes the USA seeds from the European ones |
 | `tools/mhfu_netcheck.c` | end-to-end check of the room network without the game |
+| `tools/mhfu_savecheck.c` | check of the save backups without the game |
 | `tools/make_icon.py`, `tools/touch_icons.py` | the app icon; the touch button icons |
 | `patches/psprecomp/` | the changes made to psprecomp, as patches |
 | `scripts/` | `setup.ps1`, `run.ps1`, `harvest.ps1`, `release.ps1`, `build.ps1`, `build-linux.ps1`/`.sh` |
